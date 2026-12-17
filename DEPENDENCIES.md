@@ -14,6 +14,7 @@ Direct runtime and development dependencies. Licenses checked against npm regist
 | `@types/react` | `^19.0.0` | MIT | React type definitions |
 | `@types/react-dom` | `^19.0.0` | MIT | React DOM type definitions |
 | `vitest` | installed by npm | MIT | Whiteboard document and collaboration tests |
+| `@playwright/test` | `1.66.0` | Apache-2.0 | Browser smoke tests for board controls, facilitation and export |
 | `yjs` | installed by npm | MIT | Offline-first CRDT document synchronization |
 | `y-websocket` | installed by npm | MIT | Optional WebSocket room provider |
 | `y-indexeddb` | installed by npm | MIT | Local persistence of collaborative updates |

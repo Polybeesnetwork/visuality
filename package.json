@@ -7,7 +7,8 @@
     "dev:sync": "HOST=0.0.0.0 PORT=1234 y-websocket-server",
     "build:whiteboard": "vite build --config apps/whiteboard/vite.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "konva": "^10.14.0",
@@ -19,6 +20,7 @@
     "yjs": "^13.6.33"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
