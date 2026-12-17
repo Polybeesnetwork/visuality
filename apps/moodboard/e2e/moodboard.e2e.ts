@@ -336,3 +336,31 @@ test.describe('moodboard large board', () => {
     expect(zoomedOut.p95).toBeLessThan(1000);
   });
 });
+
+test.describe('moodboard storage full', () => {
+  test('a full device shows a clear error and loses nothing', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    await expect.poll(() => readFirstItem(page)).not.toBeNull();
+    const before = await readFirstItem(page);
+
+    // Make the next write fail the way a full disk does.
+    await page.evaluate(() => {
+      const original = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function quotaPut(this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+        IDBObjectStore.prototype.put = original;
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      };
+    });
+    await page.getByRole('button', { name: 'Add note' }).click();
+
+    await expect(page.getByRole('alert')).toContainText('Device storage is full. Nothing was changed.');
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    await expect.poll(() => readFirstItem(page)).toEqual(before);
+  });
+});

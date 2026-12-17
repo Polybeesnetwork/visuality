@@ -40,6 +40,7 @@ The document is `{ schemaVersion: 1, items: [...] }` and is validated on every l
 
 - `npm run test` runs the unit tests for the model, crop validation, image sizing, storage errors, and backup encoding.
 - `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, and pinch-zoom.
+- The storage-full test makes the next IndexedDB write fail with `QuotaExceededError`, then checks the message, the unchanged board, and the board after reload.
 - The large-board tests add 200 synthetic 4000 × 3000 JPEGs (drawn in the page, nothing committed). They check that only visible items are drawn, that originals load only when zoomed in and are released on reset, and they report frame times while panning.
 
 Frame times, headless Chromium in this sandbox (2 CPUs, software rendering, not target hardware; the display caps rAF at about 60 Hz):
