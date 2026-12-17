@@ -52,6 +52,36 @@ test.describe('whiteboard browser smoke tests', () => {
     expect(download.suggestedFilename()).toBe('whiteboard.svg');
   });
 
+  test('hydrates timer and vote state for a late-joining browser context', async ({ page, browser }) => {
+    await page.getByRole('button', { name: 'Start a shareable live room' }).click();
+    await expect(page.locator('.room-status')).toContainText('here', { timeout: 15_000 });
+    const roomUrl = new URL(page.url());
+    roomUrl.searchParams.delete('seed');
+
+    await page.getByRole('button', { name: 'Facilitate' }).click();
+    const timer = page.locator('.fac-section').filter({ hasText: 'Session timer' });
+    await timer.getByRole('button', { name: 'Start', exact: true }).click();
+    const vote = page.locator('.fac-section').filter({ hasText: 'Dot vote' });
+    await vote.getByRole('button', { name: 'Open 3-option vote' }).click();
+    await vote.getByRole('button', { name: /Option B/ }).click();
+    await expect(vote.getByRole('button', { name: /Option B/ })).toContainText('1 votes');
+
+    const guestContext = await browser.newContext();
+    try {
+      const guest = await guestContext.newPage();
+      await guest.goto(roomUrl.toString());
+      await expect(guest.locator('.room-status')).toContainText('here', { timeout: 15_000 });
+      await expect(page.locator('.room-status')).toContainText('2 here', { timeout: 15_000 });
+      await guest.getByRole('button', { name: 'Facilitate' }).click();
+      const guestTimer = guest.locator('.fac-section').filter({ hasText: 'Session timer' });
+      await expect(guestTimer.locator('.timer-display')).toHaveText(/^00:(5[89]|60)$/);
+      const guestVote = guest.locator('.fac-section').filter({ hasText: 'Dot vote' });
+      await expect(guestVote.getByRole('button', { name: /Option B/ })).toContainText('1 votes');
+    } finally {
+      await guestContext.close();
+    }
+  });
+
   test('converges notes made offline in two browser contexts after reconnect', async ({ page, browser }) => {
     await page.getByRole('button', { name: 'Start a shareable live room' }).click();
     await expect(page.locator('.room-status')).toContainText('here', { timeout: 15_000 });
