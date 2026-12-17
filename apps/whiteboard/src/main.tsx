@@ -9,7 +9,7 @@ import { applyItemDelta, getObjectsMap, readObjectMap, reconcileObjectMap } from
 import type { BoardObjectsMap } from './collaboration';
 import { emptyDoc, validateBoard } from './document';
 import type { BoardDoc, BoardItem, ItemType } from './document';
-import { countVotes, remainingSeconds } from './facilitation';
+import { countVotes, parseSharedTimer, parseSharedVote, remainingSeconds, splitPrivateDraft } from './facilitation';
 import { boardToSvg, drawBoardToCanvas } from './export';
 import type { SharedTimer, SharedVote } from './facilitation';
 import './style.css';
@@ -89,12 +89,10 @@ function App() {
     const observer = () => { try { setDoc({ schemaVersion: 1, items: validateBoard({ schemaVersion: 1, items: readObjectMap(map) }).items }); } catch { setNotice('Ignored invalid room update'); } };
     map.observe(observer);
     const updateFacilitation = () => {
-      const timer = session.get('timer') as Partial<SharedTimer> | undefined;
-      const vote = session.get('vote') as Partial<SharedVote> | undefined;
       const view = session.get('presenterView') as { x?: unknown; y?: unknown; scale?: unknown } | undefined;
       setPresenterView(view && typeof view.x === 'number' && Number.isFinite(view.x) && typeof view.y === 'number' && Number.isFinite(view.y) && typeof view.scale === 'number' && Number.isFinite(view.scale) ? { x: view.x, y: view.y, scale: Math.max(.25, Math.min(2.5, view.scale)) } : null);
-      setTimerState(timer && typeof timer.durationSeconds === 'number' && Number.isFinite(timer.durationSeconds) && typeof timer.running === 'boolean' && (timer.endsAt === null || typeof timer.endsAt === 'number' && Number.isFinite(timer.endsAt)) ? timer as SharedTimer : null);
-      setVoteState(vote && typeof vote.id === 'string' && typeof vote.prompt === 'string' && vote.prompt.length < 1000 && Array.isArray(vote.options) && vote.options.length <= 10 && vote.options.every((option) => typeof option === 'string' && option.length < 200) && typeof vote.active === 'boolean' ? vote as SharedVote : null);
+      setTimerState(parseSharedTimer(session.get('timer')));
+      setVoteState(parseSharedVote(session.get('vote')));
       setVoteValues([...votes.values()].filter((entry): entry is string => typeof entry === 'string'));
       setLocalVote(votes.get(voterId) ?? null);
     };
@@ -125,8 +123,13 @@ function App() {
     const nextItems = update(doc.items);
     setUndoStack((stack) => [...stack.slice(-49), doc.items]);
     setRedoStack([]);
-    if (collabRef.current) applyItemDelta(collabRef.current.map, doc.items, nextItems, collabRef.current.origin);
-    setDoc((current) => ({ ...current, items: nextItems }));
+    if (collabRef.current) {
+      applyItemDelta(collabRef.current.map, doc.items, nextItems, collabRef.current.origin);
+      // applyItemDelta preserves objects that arrived from another peer after our last render.
+      setDoc({ schemaVersion: 1, items: readObjectMap(collabRef.current.map) });
+    } else {
+      setDoc((current) => ({ ...current, items: nextItems }));
+    }
   };
   const addItem = (type: ItemType, x: number, y: number, extra: Partial<BoardItem['content']> = {}) => {
     const now = new Date().toISOString(); const item: BoardItem = { id: makeId(), type, x, y, w: type === 'frame' ? 360 : 180, h: type === 'frame' ? 240 : 92, z: Date.now(), content: { text: type === 'note' ? 'Write an idea…' : type === 'frame' ? 'Group / prompt' : '', color: colors[doc.items.length % colors.length], shape: 'rect', ...extra }, createdAt: now, updatedAt: now };
@@ -141,11 +144,11 @@ function App() {
   const pauseTimer = () => { if (!timerState) return; const timer: SharedTimer = { durationSeconds: remainingSeconds(timerState), endsAt: null, running: false }; setTimerState(timer); publishFacilitation('timer', timer); };
   const resumeTimer = () => { if (!timerState) return; const seconds = remainingSeconds(timerState); const timer: SharedTimer = { durationSeconds: seconds, endsAt: Date.now() + seconds * 1000, running: seconds > 0 }; setTimerState(timer); publishFacilitation('timer', timer); };
   const resetTimer = () => { setTimerState(null); publishFacilitation('timer', null); };
-  const startVote = () => { const vote: SharedVote = { id: makeId(), prompt: votePrompt.trim() || 'Vote', options: ['Option A', 'Option B', 'Option C'], active: true, startedAt: Date.now() }; setVoteState(vote); setLocalVote(null); setVoteValues([]); if (facilitationRef.current) { facilitationRef.current.votes.clear(); facilitationRef.current.state.set('vote', vote); } };
+  const startVote = () => { const vote: SharedVote = { id: makeId(), prompt: votePrompt.trim() || 'Vote', options: ['Option A', 'Option B', 'Option C'], active: true, startedAt: Date.now() }; setVoteState(vote); setLocalVote(null); setVoteValues([]); if (facilitationRef.current) { const { state, votes } = facilitationRef.current; state.doc?.transact(() => { votes.clear(); state.set('vote', vote); }); } };
   const closeVote = () => { if (!voteState) return; const vote = { ...voteState, active: false }; setVoteState(vote); publishFacilitation('vote', vote); };
-  const castVote = (option: string) => { if (!voteState?.active) return; setLocalVote(option); if (facilitationRef.current) facilitationRef.current.votes.set(voterId, option); else setVoteValues([option]); };
+  const castVote = (option: string) => { if (!voteState?.active || !voteState.options.includes(option)) return; setLocalVote(option); if (facilitationRef.current) facilitationRef.current.votes.set(voterId, option); else setVoteValues([option]); };
   const visibleWorldCenter = () => { const stage = stageRef.current; const scale = stage?.scaleX() ?? 1; return { x: ((size.width / 2) - (stage?.x() ?? 0)) / scale, y: ((size.height / 2) - (stage?.y() ?? 0)) / scale }; };
-  const revealPrivate = () => { const lines = privateDraft.split('\\n').map((line) => line.trim()).filter(Boolean); if (!lines.length) return; const center = visibleWorldCenter(); const now = new Date().toISOString(); const added = lines.map((text, index): BoardItem => ({ id: makeId(), type: 'note', x: center.x - 280 + (index % 3) * 190, y: center.y - 110 + Math.floor(index / 3) * 105, w: 178, h: 86, z: Date.now() + index, content: { text, color: colors[index % colors.length] }, createdAt: now, updatedAt: now })); mutate((current) => [...current, ...added]); setPrivateDraft(''); setPrivateOpen(false); };
+  const revealPrivate = () => { const lines = splitPrivateDraft(privateDraft); if (!lines.length) return; const center = visibleWorldCenter(); const now = new Date().toISOString(); const added = lines.map((text, index): BoardItem => ({ id: makeId(), type: 'note', x: center.x - 280 + (index % 3) * 190, y: center.y - 110 + Math.floor(index / 3) * 105, w: 178, h: 86, z: Date.now() + index, content: { text, color: colors[index % colors.length] }, createdAt: now, updatedAt: now })); mutate((current) => [...current, ...added]); setPrivateDraft(''); setPrivateOpen(false); };
   const publishCurrentView = (scale?: number) => { const stage = stageRef.current; if (isPresenting && stage && facilitationRef.current) facilitationRef.current.state.set('presenterView', { x: stage.x(), y: stage.y(), scale: scale ?? stage.scaleX() }); };
   const startPresentation = () => { setIsPresenting(true); const stage = stageRef.current; if (stage && facilitationRef.current) facilitationRef.current.state.set('presenterView', { x: stage.x(), y: stage.y(), scale: stage.scaleX() }); };
   const stopPresentation = () => { setIsPresenting(false); facilitationRef.current?.state.delete('presenterView'); };

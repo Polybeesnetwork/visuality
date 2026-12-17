@@ -68,6 +68,7 @@ Each milestone should be runnable and tested before proceeding, with a commit af
 - **M2 prototype:** share links, Yjs object map, IndexedDB updates, websocket rooms, presence/cursors, offline CRDT merge path and scoped undo are implemented. A local two-client WebSocket proxy smoke test passed; real two-browser offline/reconnect testing remains outstanding. The included server is unauthenticated and in-memory.
 - **M3 prototype:** shared deadline timer, shared voting state, private local-only drafts with explicit reveal, presenter view following, group frames and brainstorm template are implemented. Real browser facilitation tests remain outstanding.
 - **M4 prototype:** full-board PNG, SVG and JSON exports are implemented. SVG labels are escaped; PNG dimensions are bounded. Visual verification and a browser export/import round trip remain outstanding.
+- **Hardening follow-up:** private multiline drafts now split into local notes correctly; synced timer/vote state and imported polyline coordinates are bounded before rendering; collaborative local mutations preserve objects that arrived from another peer between renders. The live browser checks and target-device performance measurement remain outstanding.
 
 ## Approval gate
 The plan was approved. Continue milestones in order; validate and report outstanding measured/browser acceptance criteria honestly. Do not claim performance or browser behavior as verified until actually tested.

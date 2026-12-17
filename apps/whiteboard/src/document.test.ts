@@ -26,5 +26,6 @@ describe('whiteboard JSON document', () => {
     const item = { id: 'n', type: 'alien', x: 0, y: 0, w: 10, h: 10, z: 0, content: {} };
     expect(() => validateBoard({ schemaVersion: 1, items: [item] })).toThrow('unsupported type');
     expect(() => validateBoard({ schemaVersion: 1, items: [{ ...item, type: 'note', content: { text: 'x'.repeat(100_001) } }] })).toThrow('invalid text');
+    expect(() => validateBoard({ schemaVersion: 1, items: [{ ...item, type: 'freehand', content: { points: [0, 1_000_001] } }] })).toThrow('invalid points');
   });
 });

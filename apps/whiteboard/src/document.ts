@@ -26,7 +26,7 @@ export function validateBoard(value: unknown): BoardDoc {
     if (!item.content || typeof item.content !== 'object' || Array.isArray(item.content)) throw new Error(`Item ${index + 1} has invalid content`);
     const rawContent = item.content as Record<string, unknown>;
     if (rawContent.text !== undefined && (typeof rawContent.text !== 'string' || rawContent.text.length > 100_000)) throw new Error(`Item ${index + 1} has invalid text content`);
-    if (rawContent.points !== undefined && (!Array.isArray(rawContent.points) || rawContent.points.length > 200_000 || !rawContent.points.every(finite))) throw new Error(`Item ${index + 1} has invalid points`);
+    if (rawContent.points !== undefined && (!Array.isArray(rawContent.points) || rawContent.points.length > 200_000 || !rawContent.points.every((point) => finite(point) && Math.abs(point) <= 1_000_000))) throw new Error(`Item ${index + 1} has invalid points`);
     if (item.createdAt !== undefined && typeof item.createdAt !== 'string') throw new Error(`Item ${index + 1} has invalid createdAt`);
     if (item.updatedAt !== undefined && typeof item.updatedAt !== 'string') throw new Error(`Item ${index + 1} has invalid updatedAt`);
     const now = new Date().toISOString();
