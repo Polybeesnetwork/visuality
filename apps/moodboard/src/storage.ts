@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { emptyDoc, validateMoodDoc, type MoodDoc } from './model';
+import { emptyDoc, referencedBlobKeys, validateMoodDoc, type MoodDoc } from './model';
 
 /** IndexedDB holds the JSON document and the image blobs. One transaction covers both, so a save is all-or-nothing. */
 interface MoodboardDB extends DBSchema {
@@ -61,6 +61,21 @@ export async function commit(doc: MoodDoc, blobs: Record<string, Blob>, removedK
     }
     throw toStorageError(error);
   }
+}
+
+/**
+ * Deleting an item keeps its blobs so that undo can restore it; this removes blobs that no document references.
+ * It runs only at load, when there is no undo history to keep consistent.
+ */
+export async function removeOrphanBlobs(doc: MoodDoc): Promise<number> {
+  const db = await database();
+  const referenced = referencedBlobKeys(doc);
+  const orphans = (await db.getAllKeys('blobs')).map(String).filter((key) => !referenced.has(key));
+  if (orphans.length === 0) return 0;
+  const tx = db.transaction('blobs', 'readwrite');
+  for (const key of orphans) void tx.store.delete(key);
+  await tx.done;
+  return orphans.length;
 }
 
 /** Asks the browser to keep this origin's data under storage pressure. Returns whether it was granted. */

@@ -6,6 +6,9 @@ export type ItemType = 'image' | 'note';
 /** Provenance kept per item. Text fields are plain text; `url` is only rendered as a link when it is http(s). */
 export type Source = { url?: string; author?: string; date?: string; note?: string };
 
+/** Fractions of the image trimmed from each edge (0 to 0.9). The visible part is what remains. */
+export type Crop = { left: number; top: number; right: number; bottom: number };
+
 export type ItemContent = {
   text?: string;
   color?: string;
@@ -14,7 +17,11 @@ export type ItemContent = {
   mime?: string;
   pixelWidth?: number;
   pixelHeight?: number;
+  crop?: Crop;
 };
+
+export const NO_CROP: Crop = { left: 0, top: 0, right: 0, bottom: 0 };
+const MAX_CROP_EDGE = 0.9;
 
 export type MoodItem = {
   id: string;
@@ -42,6 +49,17 @@ const MAX_SOURCE_FIELD = 2_000;
 const MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export const emptyDoc = (): MoodDoc => ({ schemaVersion: SCHEMA_VERSION, items: [] });
+
+export function validateCrop(raw: unknown, label: string): Crop {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${label} has an invalid crop`);
+  const crop = raw as Record<string, unknown>;
+  for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
+    if (!finite(crop[edge]) || crop[edge] < 0 || crop[edge] > MAX_CROP_EDGE) throw new Error(`${label} has an invalid crop ${edge}`);
+  }
+  const c = crop as unknown as Crop;
+  if (c.left + c.right >= 0.95 || c.top + c.bottom >= 0.95) throw new Error(`${label} crops away the whole image`);
+  return { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+}
 
 /** True only for absolute http(s) URLs. Anything else (javascript:, data:, relative) is displayed as text. */
 export function isHttpUrl(value: unknown): value is string {
@@ -118,6 +136,9 @@ export function validateMoodDoc(value: unknown): MoodDoc {
       out.mime = content.mime;
       out.pixelWidth = content.pixelWidth;
       out.pixelHeight = content.pixelHeight;
+      if (content.crop !== undefined) out.crop = validateCrop(content.crop, label);
+    } else if (content.crop !== undefined) {
+      throw new Error(`${label} is a note and cannot be cropped`);
     }
     if (!isText(item.createdAt, 64) || !isText(item.updatedAt, 64)) throw new Error(`${label} has invalid timestamps`);
     const result: MoodItem = {
@@ -137,4 +158,14 @@ export function validateMoodDoc(value: unknown): MoodDoc {
     return result;
   });
   return { schemaVersion: SCHEMA_VERSION, items };
+}
+
+/** Every IndexedDB blob key the document references. Blobs outside this set are orphans. */
+export function referencedBlobKeys(doc: MoodDoc): Set<string> {
+  const keys = new Set<string>();
+  for (const item of doc.items) {
+    if (item.content.originalKey) keys.add(item.content.originalKey);
+    if (item.content.thumbKey) keys.add(item.content.thumbKey);
+  }
+  return keys;
 }

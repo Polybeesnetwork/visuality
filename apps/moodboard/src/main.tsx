@@ -3,8 +3,22 @@ import { createRoot } from 'react-dom/client';
 import { Group, Image as KonvaImage, Layer, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import { ACCEPTED_IMAGE_TYPES, prepareImage, isAcceptedImage } from './images';
-import { emptyDoc, MAX_ITEMS, type MoodDoc, type MoodItem } from './model';
-import { commit, getBlob, loadDoc, requestPersistence } from './storage';
+
+const HISTORY_LIMIT = 100;
+
+function download(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+import { emptyDoc, MAX_ITEMS, NO_CROP, type Crop, type MoodDoc, type MoodItem } from './model';
+import { commit, getBlob, loadDoc, removeOrphanBlobs, requestPersistence } from './storage';
+import { decodeBackup, encodeBackup, MAX_BACKUP_CHARS } from './backup';
 import './style.css';
 
 const NOTE_SIZE = { w: 240, h: 140 };
@@ -61,6 +75,14 @@ function transformPatch(node: Konva.Node): Partial<MoodItem> {
   };
 }
 
+/** The part of the stored thumbnail that stays visible after cropping, in thumbnail pixels. */
+function visibleRect(image: HTMLImageElement, crop: Crop | undefined) {
+  if (!crop) return undefined;
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  return { x: width * crop.left, y: height * crop.top, width: width * (1 - crop.left - crop.right), height: height * (1 - crop.top - crop.bottom) };
+}
+
 function ItemNode({ item, onSelect, onChange, onEditNote }: { item: MoodItem; onSelect: () => void; onChange: (patch: Partial<MoodItem>, node?: Konva.Node) => void; onEditNote: () => void }) {
   const image = useThumbnail(item.type === 'image' ? item.content.thumbKey : undefined);
   const common = {
@@ -87,7 +109,7 @@ function ItemNode({ item, onSelect, onChange, onEditNote }: { item: MoodItem; on
   return (
     <Group {...common}>
       {image ? (
-        <KonvaImage image={image} width={item.w} height={item.h} listening={false} />
+        <KonvaImage image={image} width={item.w} height={item.h} crop={visibleRect(image, item.content.crop)} />
       ) : (
         <Rect width={item.w} height={item.h} fill="#9aa0a6" cornerRadius={4} listening={false} />
       )}
@@ -105,6 +127,10 @@ export function App() {
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight - HEADER_HEIGHT });
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   const [persistent, setPersistent] = useState<boolean | null>(null);
+  const [history, setHistory] = useState({ undo: 0, redo: 0 });
+  const undoStack = useRef<MoodDoc[]>([]);
+  const redoStack = useRef<MoodDoc[]>([]);
+  const restoreInput = useRef<HTMLInputElement>(null);
 
   const docRef = useRef(doc);
   const committedRef = useRef(doc);
@@ -125,6 +151,7 @@ export function App() {
         setDoc(loaded);
         setLoadState('ready');
         setStatus(summary(loaded));
+        void removeOrphanBlobs(loaded).catch(() => undefined);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -160,10 +187,18 @@ export function App() {
   }, [selectedId, doc]);
 
   /** Every change goes through here: optimistic UI, then one atomic write. A failed write rolls back and blocks stale writes. */
-  const persist = (next: MoodDoc, blobs: Record<string, Blob> = {}, removedKeys: string[] = []) => {
+  const syncHistory = () => setHistory({ undo: undoStack.current.length, redo: redoStack.current.length });
+
+  const persist = (next: MoodDoc, blobs: Record<string, Blob> = {}, removedKeys: string[] = [], record = true) => {
     if (loadState !== 'ready') {
       setNotice('The board is not open, so nothing was changed.');
       return;
+    }
+    if (record) {
+      undoStack.current.push(docRef.current);
+      if (undoStack.current.length > HISTORY_LIMIT) undoStack.current.shift();
+      redoStack.current = [];
+      syncHistory();
     }
     docRef.current = next;
     setDoc(next);
@@ -180,6 +215,9 @@ export function App() {
         epoch.current += 1;
         docRef.current = committedRef.current;
         setDoc(committedRef.current);
+        undoStack.current = [];
+        redoStack.current = [];
+        syncHistory();
         setNotice((error as Error).message);
         setStatus(summary(committedRef.current));
       });
@@ -251,9 +289,80 @@ export function App() {
   const removeItem = (id: string) => {
     const item = docRef.current.items.find((candidate) => candidate.id === id);
     if (!item) return;
-    const removed = [item.content.thumbKey, item.content.originalKey].filter((key): key is string => typeof key === 'string');
+    // Blobs stay until the next load so that undo can bring the item back.
     setSelectedId(null);
-    persist({ schemaVersion: 1, items: docRef.current.items.filter((candidate) => candidate.id !== id) }, {}, removed);
+    persist({ schemaVersion: 1, items: docRef.current.items.filter((candidate) => candidate.id !== id) });
+  };
+
+  const undo = () => {
+    const previous = undoStack.current.pop();
+    if (!previous) return;
+    redoStack.current.push(docRef.current);
+    syncHistory();
+    setSelectedId(null);
+    persist(previous, {}, [], false);
+  };
+
+  const redo = () => {
+    const next = redoStack.current.pop();
+    if (!next) return;
+    undoStack.current.push(docRef.current);
+    syncHistory();
+    setSelectedId(null);
+    persist(next, {}, [], false);
+  };
+
+  const exportBackup = async () => {
+    try {
+      const backup = await encodeBackup(docRef.current, getBlob);
+      download(new Blob([JSON.stringify(backup)], { type: 'application/json' }), 'moodboard-backup.json');
+      setNotice('');
+    } catch (error) {
+      setNotice((error as Error).message);
+    }
+  };
+
+  const restoreBackup = async (file: File) => {
+    if (loadState !== 'ready') return;
+    if (file.size > MAX_BACKUP_CHARS) {
+      setNotice('The backup file is too large. Nothing was changed.');
+      return;
+    }
+    try {
+      const { doc: restored, blobs } = decodeBackup(await file.text());
+      setSelectedId(null);
+      // Replaces the whole board. Old blobs are not deleted here, so undo can still reach them.
+      persist(restored, blobs, []);
+    } catch (error) {
+      setNotice(`Could not restore: ${(error as Error).message}. Nothing was changed.`);
+    }
+  };
+
+  /** Crops one edge (in percent). The visible part keeps its scale, so the item shrinks with the crop. */
+  const cropItem = (item: MoodItem, edge: keyof Crop | 'reset', percent: number) => {
+    const current = item.content.crop ?? NO_CROP;
+    let next: Crop;
+    if (edge === 'reset') {
+      next = NO_CROP;
+    } else {
+      if (!Number.isFinite(percent)) return;
+      next = { ...current, [edge]: Math.min(90, Math.max(0, percent)) / 100 };
+      if (next.left + next.right >= 0.95 || next.top + next.bottom >= 0.95) {
+        setNotice('Crop cannot remove the whole image');
+        return;
+      }
+    }
+    const fullWidth = item.w / (1 - current.left - current.right);
+    const fullHeight = item.h / (1 - current.top - current.bottom);
+    const isEmpty = next.left === 0 && next.top === 0 && next.right === 0 && next.bottom === 0;
+    const content = { ...item.content };
+    if (isEmpty) delete content.crop;
+    else content.crop = next;
+    patchItem(item.id, {
+      content,
+      w: Math.max(16, Math.round(fullWidth * (1 - next.left - next.right))),
+      h: Math.max(16, Math.round(fullHeight * (1 - next.top - next.bottom))),
+    });
   };
 
   const editNote = (item: MoodItem) => {
@@ -280,7 +389,14 @@ export function App() {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId) {
+      if (event.key.toLowerCase() === 'z' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+      } else if (event.key.toLowerCase() === 'y' && event.ctrlKey) {
+        event.preventDefault();
+        redo();
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId) {
         event.preventDefault();
         removeItem(selectedId);
       } else if (event.key.toLowerCase() === 'n' && !event.metaKey && !event.ctrlKey) {
@@ -323,7 +439,12 @@ export function App() {
         <div className="actions" role="toolbar" aria-label="Board actions">
           <button onClick={() => fileInput.current?.click()} disabled={!isReady}>Add images</button>
           <button onClick={() => addNote()} disabled={!isReady} aria-keyshortcuts="N">Add note</button>
+          <button onClick={undo} disabled={history.undo === 0 || !isReady} aria-label="Undo" aria-keyshortcuts="Control+Z">Undo</button>
+          <button onClick={redo} disabled={history.redo === 0 || !isReady} aria-label="Redo" aria-keyshortcuts="Control+Shift+Z">Redo</button>
           <button onClick={() => selectedId && removeItem(selectedId)} disabled={!selectedItem} aria-label="Delete selected item">Delete</button>
+          <button onClick={() => void exportBackup()} disabled={!isReady} aria-label="Export JSON backup">Export JSON</button>
+          <button onClick={() => restoreInput.current?.click()} disabled={!isReady} aria-label="Restore from JSON backup">Restore</button>
+          <input ref={restoreInput} type="file" accept="application/json,.json" hidden aria-label="Choose JSON backup" onChange={(event) => { const file = event.target.files?.[0]; if (file) void restoreBackup(file); event.target.value = ''; }} />
           <button onClick={() => zoomBy(0.8)} aria-label="Zoom out">−</button>
           <button onClick={() => zoomBy(1.25)} aria-label="Zoom in">+</button>
           <button onClick={() => setViewport({ x: 0, y: 0, scale: 1 })} aria-label="Reset view">Reset view</button>
@@ -376,6 +497,30 @@ export function App() {
           </Layer>
         </Stage>
         {body}
+        {selectedItem?.type === 'image' && (
+          <aside className="inspector" aria-label="Crop image">
+            <strong>Crop</strong>
+            {(['left', 'top', 'right', 'bottom'] as const).map((edge) => {
+              const percent = Math.round(((selectedItem.content.crop ?? NO_CROP)[edge]) * 100);
+              return (
+                <label key={`${selectedItem.id}-${edge}-${percent}`}>
+                  {edge[0].toUpperCase() + edge.slice(1)} %
+                  <input
+                    type="number"
+                    min={0}
+                    max={90}
+                    step={1}
+                    defaultValue={percent}
+                    aria-label={`Crop ${edge} percent`}
+                    onBlur={(event) => cropItem(selectedItem, edge, Number(event.target.value))}
+                    onKeyDown={(event) => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur(); }}
+                  />
+                </label>
+              );
+            })}
+            <button onClick={() => cropItem(selectedItem, 'reset', 0)} disabled={!selectedItem.content.crop}>Reset crop</button>
+          </aside>
+        )}
         <p className="drop-hint">Drag to pan · scroll to zoom · Delete removes the selected item</p>
       </div>
     </div>

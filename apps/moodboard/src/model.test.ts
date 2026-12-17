@@ -52,3 +52,17 @@ describe('source URLs', () => {
     expect(isHttpUrl('')).toBe(false);
   });
 });
+
+describe('image crop', () => {
+  it('accepts a crop on images and rejects it on notes', () => {
+    const doc = validateMoodDoc({ schemaVersion: 1, items: [{ ...image, content: { ...image.content, crop: { left: 0.1, top: 0, right: 0.2, bottom: 0 } } }] });
+    expect(doc.items[0].content.crop).toEqual({ left: 0.1, top: 0, right: 0.2, bottom: 0 });
+    expect(() => validateMoodDoc({ schemaVersion: 1, items: [{ ...note, content: { text: 'x', crop: { left: 0, top: 0, right: 0, bottom: 0 } } }] })).toThrow('cannot be cropped');
+  });
+
+  it('rejects crops that are out of range or remove the whole image', () => {
+    const crop = (c: object) => ({ schemaVersion: 1, items: [{ ...image, content: { ...image.content, crop: c } }] });
+    expect(() => validateMoodDoc(crop({ left: 1, top: 0, right: 0, bottom: 0 }))).toThrow('invalid crop left');
+    expect(() => validateMoodDoc(crop({ left: 0.5, top: 0, right: 0.5, bottom: 0 }))).toThrow('whole image');
+  });
+});
