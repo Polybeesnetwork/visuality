@@ -4,10 +4,11 @@ import type { MoodDoc } from './model';
 
 const now = '2026-01-01T00:00:00.000Z';
 const doc: MoodDoc = {
-  schemaVersion: 1,
+  schemaVersion: 2,
+  boards: [{ id: 'root', title: 'Main board', parentId: null }],
   items: [
-    { id: 'img-1', type: 'image', x: 0, y: 0, w: 100, h: 80, z: 1, content: { originalKey: 'orig-img-1', thumbKey: 'thumb-img-1', mime: 'image/png', pixelWidth: 1, pixelHeight: 1 }, createdAt: now, updatedAt: now },
-    { id: 'note-1', type: 'note', x: 200, y: 40, w: 240, h: 140, z: 2, content: { text: 'Idea' }, source: { url: 'https://example.com/ref', author: 'Ada' }, createdAt: now, updatedAt: now },
+    { id: 'img-1', type: 'image', boardId: 'root', x: 0, y: 0, w: 100, h: 80, z: 1, content: { originalKey: 'orig-img-1', thumbKey: 'thumb-img-1', mime: 'image/png', pixelWidth: 1, pixelHeight: 1 }, createdAt: now, updatedAt: now },
+    { id: 'note-1', type: 'note', boardId: 'root', x: 200, y: 40, w: 240, h: 140, z: 2, content: { text: 'Idea' }, source: { url: 'https://example.com/ref', author: 'Ada' }, createdAt: now, updatedAt: now },
   ],
 };
 
@@ -51,5 +52,20 @@ describe('moodboard backup', () => {
 
     const wrongType = { ...backup, blobs: { ...backup.blobs, 'orig-img-1': 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' } };
     expect(() => decodeBackup(JSON.stringify(wrongType))).toThrow('does not match its declared type');
+  });
+});
+
+describe('backups from the previous release', () => {
+  it('restores a version 1 backup onto the main board', () => {
+    const legacy = {
+      format: BACKUP_FORMAT,
+      schemaVersion: 1,
+      doc: { schemaVersion: 1, items: [{ id: 'note-1', type: 'note', x: 0, y: 0, w: 240, h: 140, z: 1, content: { text: 'Old' }, createdAt: now, updatedAt: now }] },
+      blobs: {},
+    };
+    const restored = decodeBackup(JSON.stringify(legacy));
+    expect(restored.doc.schemaVersion).toBe(2);
+    expect(restored.doc.boards.map((board) => board.id)).toEqual(['root']);
+    expect(restored.doc.items[0].boardId).toBe('root');
   });
 });

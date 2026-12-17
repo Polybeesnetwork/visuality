@@ -4,7 +4,7 @@ A local-first board for visual references. Every item remembers where it came fr
 
 Run it with `npm run dev:moodboard` (port 5175) or build it with `npm run build:moodboard` (output in `dist/moodboard/`).
 
-## Current state (M1 complete)
+## Current state (M1 and M2)
 
 Working:
 - Add images with **Add images**, drag and drop, or paste. PNG, JPEG, WebP and GIF are accepted; SVG and other files are refused with a message. Files over 25 MB are refused.
@@ -30,8 +30,19 @@ Known limits:
 
 Not yet verified: the persistent-storage prompt in a real browser, and frame rate on target hardware.
 
+M2 (provenance):
+- Select an item to edit its **Source**: URL, author, date, a note, and tags (comma separated, up to 20 tags of 40 characters). Save applies the values; nothing is saved while you type.
+- A source URL shows as a link card only when it is `http:` or `https:`. Any other value (for example `javascript:`) stays plain text.
+- **Search** (press `/`) matches every word across source fields, tags, note text, and the names of boards. Matches stay bright and everything else dims. The results list jumps to an item on any board.
+- **Nested boards:** **Add board** places a board card on the current board. Double-click the card, press Enter on it, or use **Open board** to go in. The breadcrumb goes back up. Rename a board from its details panel. Deleting a board card deletes the board and everything inside it (undo restores it).
+- Version 1 boards saved by the earlier release open on the main board and are upgraded to schema version 2 on the next save. Version 1 JSON backups still restore.
+
+Known limits (M2):
+- Link previews are not fetched. Each source URL is a plain link card, as planned.
+- The view resets to the default when you open a board. Navigation is not in undo history.
+- Search matches text and metadata only, not image content.
+
 Not yet built (later milestones):
-- Source URL, author, and date fields, tags, search, nested boards (M2).
 - Reference mode, palette extraction, auto-arrange (M3).
 - PNG and ZIP export and import (M4).
 
@@ -41,8 +52,8 @@ The document is `{ schemaVersion: 1, items: [...] }` and is validated on every l
 
 ## Tests
 
-- `npm run test` runs the unit tests for the model, crop validation, image sizing, storage errors, and backup encoding.
-- `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, pinch-zoom, keyboard moving and selection, and the theme toggle.
+- `npm run test` runs the unit tests for the model (including the version 1 to 2 migration and the board tree rules), boards, search and tag parsing, crop validation, image sizing, viewport culling, the decode limiter, storage errors, and backup encoding.
+- `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, pinch-zoom, keyboard moving and selection, the theme toggle, source fields and link safety, tags, search, nested boards, shortcuts for boards and search, and upgrading a version 1 board.
 - The storage-full test makes the next IndexedDB write fail with `QuotaExceededError`, then checks the message, the unchanged board, and the board after reload.
 - The large-board tests add 200 synthetic 4000 × 3000 JPEGs (drawn in the page, nothing committed). They check that only visible items are drawn, that originals load only when zoomed in and are released on reset, and they report frame times while panning.
 

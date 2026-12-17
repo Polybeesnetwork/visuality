@@ -9,7 +9,10 @@ export const BACKUP_FORMAT = 'visuality-moodboard-backup';
 export const MAX_BACKUP_CHARS = 200 * 1024 * 1024;
 const DATA_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/;
 
-export type Backup = { format: typeof BACKUP_FORMAT; schemaVersion: 1; doc: MoodDoc; blobs: Record<string, string> };
+/** Backups written by this version carry schemaVersion 2 (the document version). Version 1 backups still restore; their document is migrated. */
+export const BACKUP_SCHEMA_VERSION = 2;
+
+export type Backup = { format: typeof BACKUP_FORMAT; schemaVersion: typeof BACKUP_SCHEMA_VERSION; doc: MoodDoc; blobs: Record<string, string> };
 
 function toBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -25,7 +28,7 @@ export async function encodeBackup(doc: MoodDoc, read: (key: string) => Promise<
     if (!blob) throw new Error('Image data is missing, so no backup was created. Nothing was changed.');
     blobs[key] = `data:${blob.type};base64,${toBase64(new Uint8Array(await blob.arrayBuffer()))}`;
   }
-  return { format: BACKUP_FORMAT, schemaVersion: 1, doc, blobs };
+  return { format: BACKUP_FORMAT, schemaVersion: BACKUP_SCHEMA_VERSION, doc, blobs };
 }
 
 /** Parses and validates an untrusted backup. Every image must match its item's declared type and be within size limits. */
@@ -40,7 +43,7 @@ export function decodeBackup(text: string): { doc: MoodDoc; blobs: Record<string
   if (!parsed || typeof parsed !== 'object') throw new Error('The file is not a moodboard backup');
   const backup = parsed as Record<string, unknown>;
   if (backup.format !== BACKUP_FORMAT) throw new Error('The file is not a moodboard backup');
-  if (backup.schemaVersion !== 1) throw new Error(`Unsupported backup version: ${String(backup.schemaVersion)}`);
+  if (backup.schemaVersion !== 1 && backup.schemaVersion !== BACKUP_SCHEMA_VERSION) throw new Error(`Unsupported backup version: ${String(backup.schemaVersion)}`);
   const doc = validateMoodDoc(backup.doc);
   if (!backup.blobs || typeof backup.blobs !== 'object' || Array.isArray(backup.blobs)) throw new Error('The backup has no image section');
   const dataUrls = backup.blobs as Record<string, unknown>;

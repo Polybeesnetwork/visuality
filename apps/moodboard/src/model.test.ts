@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyDoc, isHttpUrl, validateMoodDoc } from './model';
+import { emptyDoc, isHttpUrl, referencedBlobKeys, validateMoodDoc } from './model';
 
 const now = '2026-01-01T00:00:00.000Z';
 const image = {
@@ -10,12 +10,19 @@ const image = {
 const note = { id: 'note-1', type: 'note', x: 0, y: 0, w: 240, h: 140, z: 2, content: { text: 'Idea', color: '#ffe7a3' }, createdAt: now, updatedAt: now };
 
 describe('moodboard document', () => {
-  it('starts empty at schema version 1', () => {
-    expect(emptyDoc()).toEqual({ schemaVersion: 1, items: [] });
+  it('starts empty at schema version 2, with the main board', () => {
+    expect(emptyDoc()).toEqual({ schemaVersion: 2, boards: [{ id: 'root', title: 'Main board', parentId: null }], items: [] });
+  });
+
+  it('migrates a version 1 document onto the main board', () => {
+    const doc = validateMoodDoc({ schemaVersion: 1, items: [image, note] });
+    expect(doc.schemaVersion).toBe(2);
+    expect(doc.boards.map((board) => board.id)).toEqual(['root']);
+    expect(doc.items.map((item) => item.boardId)).toEqual(['root', 'root']);
   });
 
   it('accepts images with keys and notes', () => {
-    const doc = validateMoodDoc({ schemaVersion: 1, items: [image, note] });
+    const doc = validateMoodDoc({ schemaVersion: 2, boards: [{ id: 'root', title: 'Main', parentId: null }], items: [{ ...image, boardId: 'root' }, { ...note, boardId: 'root' }] });
     expect(doc.items.map((item) => item.type)).toEqual(['image', 'note']);
   });
 
@@ -33,7 +40,7 @@ describe('moodboard document', () => {
     expect(() => validateMoodDoc({ schemaVersion: 1, items: [{ ...note, x: Infinity }] })).toThrow('unsafe x');
     expect(() => validateMoodDoc({ schemaVersion: 1, items: [{ ...note, w: 0 }] })).toThrow('unsafe w');
     expect(() => validateMoodDoc({ schemaVersion: 1, items: [note, note] })).toThrow('duplicate ID');
-    expect(() => validateMoodDoc({ schemaVersion: 2, items: [] })).toThrow('Unsupported schema version');
+    expect(() => validateMoodDoc({ schemaVersion: 3, boards: [], items: [] })).toThrow('Unsupported schema version');
   });
 
   it('rejects malformed source objects', () => {
@@ -64,5 +71,49 @@ describe('image crop', () => {
     const crop = (c: object) => ({ schemaVersion: 1, items: [{ ...image, content: { ...image.content, crop: c } }] });
     expect(() => validateMoodDoc(crop({ left: 1, top: 0, right: 0, bottom: 0 }))).toThrow('invalid crop left');
     expect(() => validateMoodDoc(crop({ left: 0.5, top: 0, right: 0.5, bottom: 0 }))).toThrow('whole image');
+  });
+});
+
+describe('nested boards and tags (schema version 2)', () => {
+  const root = { id: 'root', title: 'Main', parentId: null };
+  const child = { id: 'child', title: 'Sub', parentId: 'root' };
+  const card = { id: 'card', type: 'board', boardId: 'root', x: 0, y: 0, w: 260, h: 140, z: 3, content: { boardId: 'child' }, createdAt: now, updatedAt: now };
+  const v2 = (overrides: Record<string, unknown>) => ({ schemaVersion: 2, boards: [root, child], items: [{ ...note, boardId: 'root' }], ...overrides });
+
+  it('accepts a board card that opens its child board', () => {
+    const doc = validateMoodDoc(v2({ items: [card] }));
+    expect(doc.items[0].content.boardId).toBe('child');
+  });
+
+  it('rejects an item on a board that does not exist', () => {
+    expect(() => validateMoodDoc(v2({ items: [{ ...note, boardId: 'missing' }] }))).toThrow('does not exist');
+  });
+
+  it('rejects a board card that opens a board which is not its child', () => {
+    expect(() => validateMoodDoc(v2({ boards: [root, child, { id: 'other', title: 'Other', parentId: null }] }))).toThrow('has no parent');
+    expect(() => validateMoodDoc(v2({ items: [{ ...card, content: { boardId: 'root' } }] }))).toThrow('not its child');
+  });
+
+  it('rejects board trees that are not rooted, have dangling parents, or loop', () => {
+    expect(() => validateMoodDoc(v2({ boards: [child] }))).toThrow('main board is missing');
+    expect(() => validateMoodDoc(v2({ boards: [root, { id: 'x', title: 'X', parentId: 'nope' }] }))).toThrow('has no parent');
+    expect(() => validateMoodDoc(v2({ boards: [root, { id: 'a', title: 'A', parentId: 'b' }, { id: 'b', title: 'B', parentId: 'a' }] }))).toThrow('inside itself');
+  });
+
+  it('rejects duplicate board IDs and a missing list', () => {
+    expect(() => validateMoodDoc(v2({ boards: [root, root] }))).toThrow('duplicated');
+    expect(() => validateMoodDoc({ schemaVersion: 2, items: [] })).toThrow('Boards must be an array');
+  });
+
+  it('keeps tags and rejects bad tag lists', () => {
+    const doc = validateMoodDoc(v2({ items: [{ ...note, boardId: 'root', content: { text: 'x', tags: ['palette', 'spring'] } }] }));
+    expect(doc.items[0].content.tags).toEqual(['palette', 'spring']);
+    expect(() => validateMoodDoc(v2({ items: [{ ...note, boardId: 'root', content: { text: 'x', tags: 'palette' } }] }))).toThrow('invalid tag list');
+    expect(() => validateMoodDoc(v2({ items: [{ ...note, boardId: 'root', content: { text: 'x', tags: [''] } }] }))).toThrow('invalid tag');
+  });
+
+  it('lists the keys of stored blobs so orphan cleanup keeps them', () => {
+    const image2 = { ...image, boardId: 'root' };
+    expect([...referencedBlobKeys(validateMoodDoc(v2({ items: [image2] })))].sort()).toEqual(['orig-img-1', 'thumb-img-1']);
   });
 });

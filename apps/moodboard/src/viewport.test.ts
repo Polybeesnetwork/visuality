@@ -9,6 +9,7 @@ function image(id: string, x: number, y: number, w: number, h: number, pixelWidt
   return {
     id,
     type: 'image',
+    boardId: 'root',
     x,
     y,
     w,

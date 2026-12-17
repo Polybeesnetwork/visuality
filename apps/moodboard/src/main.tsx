@@ -20,7 +20,10 @@ function download(blob: Blob, name: string): void {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-import { emptyDoc, MAX_ITEMS, NO_CROP, type Crop, type MoodDoc, type MoodItem } from './model';
+import { emptyDoc, isHttpUrl, MAX_BOARDS, MAX_ITEMS, NO_CROP, ROOT_BOARD_ID, type Board, type Crop, type MoodDoc, type MoodItem, type Source } from './model';
+import { addChildBoard, boardById, boardPath, itemsOnBoard, removeBoardCard, resolveBoard } from './boards';
+import { searchItems } from './search';
+import { DetailsPanel } from './details';
 import { commit, getBlob, loadDoc, removeOrphanBlobs, requestPersistence } from './storage';
 import { decodeBackup, encodeBackup, MAX_BACKUP_CHARS } from './backup';
 import './style.css';
@@ -54,7 +57,17 @@ function visibleRect(image: HTMLImageElement, crop: Crop | undefined) {
   return { x: width * crop.left, y: height * crop.top, width: width * (1 - crop.left - crop.right), height: height * (1 - crop.top - crop.bottom) };
 }
 
-function ItemNode({ item, wantOriginal, onSelect, onChange, onEditNote }: { item: MoodItem; wantOriginal: boolean; onSelect: () => void; onChange: (patch: Partial<MoodItem>, node?: Konva.Node) => void; onEditNote: () => void }) {
+function ItemNode({ item, wantOriginal, dimmed, card, onSelect, onChange, onEditNote, onOpenBoard }: {
+  item: MoodItem;
+  wantOriginal: boolean;
+  dimmed: boolean;
+  /** Board cards only: the title and item count of the board they open. */
+  card?: { title: string; count: number };
+  onSelect: () => void;
+  onChange: (patch: Partial<MoodItem>, node?: Konva.Node) => void;
+  onEditNote: () => void;
+  onOpenBoard: () => void;
+}) {
   const thumbnail = useThumbnail(item.type === 'image' ? item.content.thumbKey : undefined);
   const original = useOriginal(item.type === 'image' ? item.content.originalKey : undefined, wantOriginal);
   const image = original ?? thumbnail;
@@ -65,12 +78,22 @@ function ItemNode({ item, wantOriginal, onSelect, onChange, onEditNote }: { item
     y: item.y,
     width: item.w,
     height: item.h,
+    opacity: dimmed ? 0.3 : 1,
     draggable: true,
     onClick: onSelect,
     onTap: onSelect,
     onDragEnd: (event: Konva.KonvaEventObject<Event>) => onChange({ x: Math.round(event.target.x()), y: Math.round(event.target.y()) }),
     onTransformEnd: (event: Konva.KonvaEventObject<Event>) => onChange(transformPatch(event.target)),
   };
+  if (item.type === 'board') {
+    return (
+      <Group {...common} onDblClick={onOpenBoard} onTap={onOpenBoard}>
+        <Rect width={item.w} height={item.h} fill="#dfe7f5" stroke="#5b7bb8" strokeWidth={2} cornerRadius={9} />
+        <Text x={14} y={14} width={item.w - 28} text={card?.title ?? 'Board'} fontFamily="Arial" fontSize={18} fontStyle="bold" fill="#1f2d44" ellipsis wrap="none" listening={false} />
+        <Text x={14} y={item.h - 30} width={item.w - 28} text={`${card?.count ?? 0} ${card?.count === 1 ? 'item' : 'items'} · double-click to open`} fontFamily="Arial" fontSize={13} fill="#3d4f6b" ellipsis wrap="none" listening={false} />
+      </Group>
+    );
+  }
   if (item.type === 'note') {
     return (
       <Group {...common} onDblClick={onEditNote}>
@@ -90,6 +113,13 @@ function ItemNode({ item, wantOriginal, onSelect, onChange, onEditNote }: { item
   );
 }
 
+/** Short label for a search result: the most identifying text the item has. */
+function resultLabel(item: MoodItem, boardTitle: string | undefined): string {
+  if (item.type === 'board') return `Board: ${boardTitle ?? 'Untitled'}`;
+  if (item.type === 'note') return (item.content.text ?? '').slice(0, 60) || 'Note';
+  return item.source?.note || item.source?.author || (isHttpUrl(item.source?.url) ? new URL(item.source?.url as string).hostname : '') || 'Image';
+}
+
 export function App() {
   const [doc, setDoc] = useState<MoodDoc>(emptyDoc);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -105,6 +135,9 @@ export function App() {
   const redoStack = useRef<MoodDoc[]>([]);
   const restoreInput = useRef<HTMLInputElement>(null);
   const nudgeRun = useRef<{ id: string; time: number } | null>(null);
+  const [currentBoardId, setCurrentBoardId] = useState(ROOT_BOARD_ID);
+  const [query, setQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   const docRef = useRef(doc);
   const committedRef = useRef(doc);
@@ -200,6 +233,9 @@ export function App() {
       });
   };
 
+  const activeBoard = resolveBoard(doc, currentBoardId);
+  const activeBoardId = activeBoard.id;
+
   const viewCenter = () => ({
     x: (size.w / 2 - viewport.x) / viewport.scale,
     y: (size.h / 2 - viewport.y) / viewport.scale,
@@ -225,6 +261,7 @@ export function App() {
         const item: MoodItem = {
           id,
           type: 'image',
+          boardId: activeBoardId,
           x: Math.round(origin.x + index * 24),
           y: Math.round(origin.y + index * 24),
           w: Math.max(1, Math.round(prepared.width * scale)),
@@ -241,7 +278,7 @@ export function App() {
           updatedAt: now,
         };
         persist(
-          { schemaVersion: 1, items: [...docRef.current.items, item] },
+          { ...docRef.current, items: [...docRef.current.items, item] },
           { [item.content.originalKey as string]: prepared.original, [item.content.thumbKey as string]: prepared.thumb },
         );
       } catch (error) {
@@ -253,15 +290,15 @@ export function App() {
   const addNote = (at?: { x: number; y: number }) => {
     const origin = at ?? viewCenter();
     const now = new Date().toISOString();
-    const item: MoodItem = { id: makeId(), type: 'note', x: Math.round(origin.x), y: Math.round(origin.y), w: NOTE_SIZE.w, h: NOTE_SIZE.h, z: nextZ(docRef.current.items), content: { text: 'Write a note…', color: NOTE_COLOR }, createdAt: now, updatedAt: now };
-    persist({ schemaVersion: 1, items: [...docRef.current.items, item] });
+    const item: MoodItem = { id: makeId(), type: 'note', boardId: activeBoardId, x: Math.round(origin.x), y: Math.round(origin.y), w: NOTE_SIZE.w, h: NOTE_SIZE.h, z: nextZ(docRef.current.items), content: { text: 'Write a note…', color: NOTE_COLOR }, createdAt: now, updatedAt: now };
+    persist({ ...docRef.current, items: [...docRef.current.items, item] });
     setSelectedId(item.id);
   };
 
   const patchItem = (id: string, patch: Partial<MoodItem>) => {
     nudgeRun.current = null;
     const now = new Date().toISOString();
-    persist({ schemaVersion: 1, items: docRef.current.items.map((item) => (item.id === id ? { ...item, ...patch, updatedAt: now } : item)) });
+    persist({ ...docRef.current, items: docRef.current.items.map((item) => (item.id === id ? { ...item, ...patch, updatedAt: now } : item)) });
   };
 
   const removeItem = (id: string) => {
@@ -269,7 +306,53 @@ export function App() {
     if (!item) return;
     // Blobs stay until the next load so that undo can bring the item back.
     setSelectedId(null);
-    persist({ schemaVersion: 1, items: docRef.current.items.filter((candidate) => candidate.id !== id) });
+    if (item.type === 'board') {
+      persist(removeBoardCard(docRef.current, id));
+      return;
+    }
+    persist({ ...docRef.current, items: docRef.current.items.filter((candidate) => candidate.id !== id) });
+  };
+
+  /** Opens a child board. Navigation is not part of undo history; the view resets to the default. */
+  const openBoard = (id: string) => {
+    setCurrentBoardId(id);
+    setSelectedId(null);
+    setViewport({ x: 0, y: 0, scale: 1 });
+  };
+
+  const addBoardCard = () => {
+    if (!isReady) return;
+    if (docRef.current.boards.length >= MAX_BOARDS) {
+      setNotice(`A moodboard can hold up to ${MAX_BOARDS} boards`);
+      return;
+    }
+    const origin = viewCenter();
+    const now = new Date().toISOString();
+    const boardId = makeId();
+    const card: MoodItem = { id: makeId(), type: 'board', boardId: activeBoardId, x: Math.round(origin.x), y: Math.round(origin.y), w: 260, h: 140, z: nextZ(docRef.current.items), content: { boardId }, createdAt: now, updatedAt: now };
+    const board: Board = { id: boardId, title: 'Untitled board', parentId: activeBoardId };
+    persist(addChildBoard(docRef.current, activeBoardId, card, board));
+    setSelectedId(card.id);
+  };
+
+  const renameBoard = (id: string, title: string) => {
+    persist({ ...docRef.current, boards: docRef.current.boards.map((board) => (board.id === id ? { ...board, title } : board)) });
+  };
+
+  /** Saves source fields and tags for one item. An empty source is removed rather than stored as empty fields. */
+  const saveDetails = (item: MoodItem, source: Source | undefined, tags: string[]) => {
+    const next: MoodItem = { ...item, updatedAt: new Date().toISOString(), content: { ...item.content, tags } };
+    if (source) next.source = source;
+    else delete next.source;
+    nudgeRun.current = null;
+    persist({ ...docRef.current, items: docRef.current.items.map((candidate) => (candidate.id === item.id ? next : candidate)) });
+  };
+
+  /** Jumps to a search result: opens its board and centres it. */
+  const jumpTo = (item: MoodItem) => {
+    setCurrentBoardId(item.boardId);
+    setSelectedId(item.id);
+    setViewport({ x: viewCenterX(item), y: viewCenterY(item), scale: 1 });
   };
 
   /** Arrow keys move the selected item. A run of nudges on one item within a second is one undo step. */
@@ -278,12 +361,12 @@ export function App() {
     const continuing = nudgeRun.current?.id === item.id && now - nudgeRun.current.time < NUDGE_GROUP_MS;
     nudgeRun.current = { id: item.id, time: now };
     const stamp = new Date().toISOString();
-    persist({ schemaVersion: 1, items: docRef.current.items.map((candidate) => (candidate.id === item.id ? { ...candidate, x: candidate.x + dx, y: candidate.y + dy, updatedAt: stamp } : candidate)) }, {}, [], !continuing);
+    persist({ ...docRef.current, items: docRef.current.items.map((candidate) => (candidate.id === item.id ? { ...candidate, x: candidate.x + dx, y: candidate.y + dy, updatedAt: stamp } : candidate)) }, {}, [], !continuing);
   };
 
   /** Selects the next or previous item in stacking order and pans the view so it is on screen. */
   const cycleSelection = (direction: 1 | -1) => {
-    const ordered = [...docRef.current.items].sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+    const ordered = itemsOnBoard(docRef.current, activeBoardId).sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
     if (ordered.length === 0) return;
     const current = ordered.findIndex((item) => item.id === selectedId);
     const next = ordered[(current + direction + ordered.length) % ordered.length];
@@ -291,7 +374,7 @@ export function App() {
     const rect = boardRect(viewportRef.current, size, 0);
     if (!overlaps(next, rect)) {
       const scale = viewportRef.current.scale;
-      setViewport({ x: size.w / 2 - (next.x + next.w / 2) * scale, y: size.h / 2 - (next.y + next.h / 2) * scale, scale });
+      setViewport({ x: viewCenterX(next, scale), y: viewCenterY(next, scale), scale });
     }
   };
 
@@ -406,6 +489,15 @@ export function App() {
         addNote();
       } else if (event.key === 'Escape') {
         setSelectedId(null);
+      } else if (event.key === '/' && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        searchInput.current?.focus();
+      } else if (event.key === 'Enter' && selectedId) {
+        const card = docRef.current.items.find((candidate) => candidate.id === selectedId);
+        if (card?.type === 'board' && card.content.boardId) {
+          event.preventDefault();
+          openBoard(card.content.boardId);
+        }
       } else if (ARROW_STEPS[event.key] && selectedId) {
         const item = docRef.current.items.find((candidate) => candidate.id === selectedId);
         if (!item) return;
@@ -438,7 +530,15 @@ export function App() {
     void addFiles(files, pointFromClient(event.clientX, event.clientY));
   };
 
-  const items = [...doc.items].sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+  const items = itemsOnBoard(doc, activeBoardId).sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+  const path = boardPath(doc, activeBoardId);
+  const trimmedQuery = query.trim();
+  const matches = trimmedQuery ? searchItems(doc, trimmedQuery) : [];
+  const matchIds = new Set(matches.map((item) => item.id));
+  const cardInfo = (item: MoodItem) => {
+    const child = boardById(doc, item.content.boardId ?? '');
+    return { title: child?.title ?? 'Board', count: itemsOnBoard(doc, child?.id ?? '').length };
+  };
   const dpr = window.devicePixelRatio || 1;
   const drawn = visibleItems(items, viewport, size, selectedId);
   const wantedOriginals = selectOriginals(items, viewport, size, dpr);
@@ -456,6 +556,7 @@ export function App() {
         <div className="actions" role="toolbar" aria-label="Board actions">
           <button onClick={() => fileInput.current?.click()} disabled={!isReady}>Add images</button>
           <button onClick={() => addNote()} disabled={!isReady} aria-keyshortcuts="N">Add note</button>
+          <button onClick={addBoardCard} disabled={!isReady}>Add board</button>
           <button onClick={undo} disabled={history.undo === 0 || !isReady} aria-label="Undo" aria-keyshortcuts="Control+Z">Undo</button>
           <button onClick={redo} disabled={history.redo === 0 || !isReady} aria-label="Redo" aria-keyshortcuts="Control+Shift+Z">Redo</button>
           <button onClick={() => selectedId && removeItem(selectedId)} disabled={!selectedItem} aria-label="Delete selected item">Delete</button>
@@ -468,6 +569,34 @@ export function App() {
           <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-pressed={theme === 'dark'} aria-label="Dark theme">Dark</button>
           <input ref={fileInput} type="file" accept={ACCEPTED_IMAGE_TYPES.join(',')} multiple hidden aria-label="Choose images" onChange={(event) => { void addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         </div>
+        <nav className="crumbs" aria-label="Board path">
+          {path.map((board, index) =>
+            index === path.length - 1 ? (
+              <span key={board.id} aria-current="page">{board.title}</span>
+            ) : (
+              <span key={board.id}>
+                <button onClick={() => openBoard(board.id)}>{board.title}</button>
+                <span aria-hidden="true"> / </span>
+              </span>
+            ),
+          )}
+        </nav>
+        <input
+          ref={searchInput}
+          type="search"
+          className="search"
+          aria-label="Search items"
+          placeholder="Search (press /)"
+          value={query}
+          disabled={!isReady}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setQuery('');
+              event.currentTarget.blur();
+            }
+          }}
+        />
         <p className="status" role="status" aria-live="polite">{status}{persistent === false ? ' · Browser may clear this data under storage pressure: export a ZIP backup' : ''}</p>
         {notice && <p className="notice" role="alert">{notice}</p>}
       </header>
@@ -534,6 +663,9 @@ export function App() {
                 key={item.id}
                 item={item}
                 wantOriginal={wantedOriginals.has(item.id)}
+                dimmed={trimmedQuery !== '' && !matchIds.has(item.id)}
+                card={item.type === 'board' ? cardInfo(item) : undefined}
+                onOpenBoard={() => item.content.boardId && openBoard(item.content.boardId)}
                 onSelect={() => setSelectedId(item.id)}
                 onChange={(patch) => patchItem(item.id, patch)}
                 onEditNote={() => editNote(item)}
@@ -572,10 +704,51 @@ export function App() {
             <button onClick={() => cropItem(selectedItem, 'reset', 0)} disabled={!selectedItem.content.crop}>Reset crop</button>
           </aside>
         )}
+        {selectedItem && (
+          <aside className="details" aria-label="Item details">
+            <DetailsPanel
+              key={detailsKey(selectedItem, doc)}
+              item={selectedItem}
+              boardTitle={selectedItem.type === 'board' ? boardById(doc, selectedItem.content.boardId ?? '')?.title : undefined}
+              onSaveSource={(source, tags) => saveDetails(selectedItem, source, tags)}
+              onRenameBoard={(title) => selectedItem.content.boardId && renameBoard(selectedItem.content.boardId, title)}
+              onOpenBoard={() => selectedItem.content.boardId && openBoard(selectedItem.content.boardId)}
+            />
+          </aside>
+        )}
+        {trimmedQuery !== '' && (
+          <aside className="results" aria-label="Search results">
+            <strong>{matches.length === 1 ? '1 match' : `${matches.length} matches`}</strong>
+            <ul>
+              {matches.slice(0, 30).map((item) => (
+                <li key={item.id}>
+                  <button onClick={() => jumpTo(item)}>
+                    <span>{resultLabel(item, item.type === 'board' ? cardInfo(item).title : undefined)}</span>
+                    <small>{boardById(doc, item.boardId)?.title}</small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
         <p className="drop-hint">Drag to pan · scroll to zoom · Delete removes the selected item</p>
       </div>
     </div>
   );
+}
+
+/** Remounts the details form when the saved values change, so it always shows what is stored. */
+function detailsKey(item: MoodItem, doc: MoodDoc): string {
+  const title = item.type === 'board' ? boardById(doc, item.content.boardId ?? '')?.title ?? '' : '';
+  return [item.id, JSON.stringify(item.source ?? {}), (item.content.tags ?? []).join(','), title].join('|');
+}
+
+/** View offsets that put the middle of `item` in the middle of the screen at `scale`. */
+function viewCenterX(item: MoodItem, scale = 1): number {
+  return (window.innerWidth / 2) - (item.x + item.w / 2) * scale;
+}
+function viewCenterY(item: MoodItem, scale = 1): number {
+  return ((window.innerHeight - HEADER_HEIGHT) / 2) - (item.y + item.h / 2) * scale;
 }
 
 /** Next stacking order: one above the highest existing z, so new items sit on top. */

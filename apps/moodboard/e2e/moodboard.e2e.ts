@@ -450,3 +450,179 @@ test.describe('moodboard theme', () => {
     await expect(dark).toHaveAttribute('aria-pressed', 'false');
   });
 });
+
+type StoredItem = { id: string; type: string; x: number; y: number; boardId: string; source?: { url?: string; author?: string; date?: string; note?: string }; content: { tags?: string[]; boardId?: string } };
+
+/** Reads one stored item straight from IndexedDB, so tests check what is saved rather than what is drawn. */
+function readStoredItem(page: Page, index = 0): Promise<StoredItem | null> {
+  return page.evaluate((position) => new Promise<StoredItem | null>((resolve, reject) => {
+    const request = indexedDB.open('visuality-moodboard');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const read = request.result.transaction('doc').objectStore('doc').get('current');
+      read.onsuccess = () => {
+        request.result.close();
+        resolve((read.result?.items?.[position] as StoredItem | undefined) ?? null);
+      };
+      read.onerror = () => reject(read.error);
+    };
+  }), index);
+}
+
+/** Clicks the middle of a stored item on the board. Works at the default view, which is where these tests start. */
+async function clickStoredItem(page: Page, item: StoredItem): Promise<void> {
+  const box = await page.locator('.board').boundingBox();
+  if (!box) throw new Error('Board not visible');
+  await page.mouse.click(box.x + item.x + 20, box.y + item.y + 20);
+}
+
+test.describe('moodboard provenance', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+  });
+
+  test('saves source fields and tags, and shows a link only for http(s) URLs', async ({ page }) => {
+    await page.getByLabel('Source URL').fill('javascript:alert(1)');
+    await page.getByLabel('Author').fill('Ada Lovelace');
+    await page.getByLabel('Date').fill('2026-03-14');
+    await page.getByLabel('Note', { exact: true }).fill('Lantern colours');
+    await page.getByLabel('Tags').fill('palette, spring, palette');
+    await page.getByRole('button', { name: 'Save details' }).click();
+
+    await expect.poll(async () => (await readStoredItem(page))?.source?.author).toBe('Ada Lovelace');
+    const stored = (await readStoredItem(page))!;
+    expect(stored.source).toEqual({ url: 'javascript:alert(1)', author: 'Ada Lovelace', date: '2026-03-14', note: 'Lantern colours' });
+    expect(stored.content.tags).toEqual(['palette', 'spring']);
+    // A script URL is shown as text and is never a link.
+    await expect(page.getByText('Not a web link, shown as text only: javascript:alert(1)')).toBeVisible();
+    await expect(page.locator('a.link-card')).toHaveCount(0);
+
+    await page.getByLabel('Source URL').fill('https://example.com/ref?x=1');
+    await page.getByRole('button', { name: 'Save details' }).click();
+    const link = page.getByRole('link', { name: /Open source/ });
+    await expect(link).toHaveAttribute('href', 'https://example.com/ref?x=1');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(link).toHaveAttribute('target', '_blank');
+
+    // After a reload the saved values come back when the item is selected again.
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await expect(page.getByLabel('Author')).toHaveValue('Ada Lovelace');
+    await expect(page.getByLabel('Tags')).toHaveValue('palette, spring');
+  });
+
+  test('refuses a tag that is too long and changes nothing', async ({ page }) => {
+    await page.getByLabel('Tags').fill('x'.repeat(41));
+    await page.getByRole('button', { name: 'Save details' }).click();
+    await expect(page.getByRole('alert')).toContainText('40 characters or fewer');
+    await expect.poll(async () => (await readStoredItem(page))?.content.tags ?? []).toEqual([]);
+  });
+
+  test('search finds an item by tag and selects it from the results', async ({ page }) => {
+    await page.getByLabel('Tags').fill('lantern');
+    await page.getByRole('button', { name: 'Save details' }).click();
+    await expect.poll(async () => (await readStoredItem(page))?.content.tags).toEqual(['lantern']);
+    const tagged = (await readStoredItem(page))!;
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+
+    await page.getByLabel('Search items').fill('LANTERN');
+    const results = page.getByRole('complementary', { name: 'Search results' });
+    await expect(results.getByText('1 match', { exact: true })).toBeVisible();
+    await results.getByRole('button').first().click();
+    await expect(page.locator('.board')).toHaveAttribute('data-selected', tagged.id);
+    await expect(page.getByLabel('Tags')).toHaveValue('lantern');
+  });
+
+  test('nested boards: create, open, add an item, go back, rename', async ({ page }) => {
+    const board = page.locator('.board');
+    const crumbs = page.getByRole('navigation', { name: 'Board path' });
+
+    await page.getByRole('button', { name: 'Add board' }).click();
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+    await page.getByRole('button', { name: 'Open board' }).click();
+    await expect(crumbs).toContainText('Main board');
+    await expect(crumbs).toContainText('Untitled board');
+    await expect(board).toHaveAttribute('data-total-items', '0');
+
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(board).toHaveAttribute('data-total-items', '1');
+
+    await crumbs.getByRole('button', { name: 'Main board' }).click();
+    await expect(board).toHaveAttribute('data-total-items', '2');
+
+    // The card is the newest item on the main board, so it sits on top of the first note.
+    const card = (await readStoredItem(page, 1))!;
+    expect(card.type).toBe('board');
+    await clickStoredItem(page, card);
+    await page.getByLabel('Name').fill('Trip');
+    await page.getByRole('button', { name: 'Rename' }).click();
+    await page.getByRole('button', { name: 'Open board' }).click();
+    await expect(crumbs).toContainText('Trip');
+  });
+});
+
+test.describe('moodboard shortcuts for boards and search', () => {
+  test('Enter opens the selected board card and / focuses search', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+    await page.getByRole('button', { name: 'Add board' }).click();
+    await expect(page.getByRole('form', { name: 'Board details' })).toBeVisible();
+    await page.locator('.board').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('navigation', { name: 'Board path' })).toContainText('Untitled board');
+
+    await page.keyboard.press('/');
+    await expect(page.getByLabel('Search items')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('Search items')).not.toBeFocused();
+  });
+});
+
+test.describe('moodboard upgrade', () => {
+  test('a board saved in schema version 1 opens on the main board and is upgraded on the next save', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+    // Write a version 1 document the way the previous release stored it.
+    await page.evaluate(() => new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open('visuality-moodboard');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('doc', 'readwrite');
+        const legacy = { schemaVersion: 1, items: [{ id: 'legacy-note', type: 'note', x: 40, y: 40, w: 240, h: 140, z: 1, content: { text: 'Saved before boards' }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }] };
+        tx.objectStore('doc').put(legacy, 'current');
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+    }));
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    await expect(page.getByRole('navigation', { name: 'Board path' })).toContainText('Main board');
+
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+    const stored = await page.evaluate(() => new Promise<{ schemaVersion: number; boards: unknown[]; items: Array<{ boardId: string }> }>((resolve, reject) => {
+      const open = indexedDB.open('visuality-moodboard');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const read = open.result.transaction('doc').objectStore('doc').get('current');
+        read.onsuccess = () => {
+          open.result.close();
+          resolve(read.result);
+        };
+        read.onerror = () => reject(read.error);
+      };
+    }));
+    expect(stored.schemaVersion).toBe(2);
+    expect(stored.boards).toHaveLength(1);
+    expect(stored.items.every((item) => item.boardId === 'root')).toBe(true);
+  });
+});
