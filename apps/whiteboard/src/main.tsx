@@ -9,7 +9,7 @@ import { applyItemDelta, getObjectsMap, readValidObjectMap, reconcileObjectMap }
 import type { BoardObjectsMap } from './collaboration';
 import { emptyDoc, validateBoard } from './document';
 import type { BoardDoc, BoardItem, ItemType } from './document';
-import { countVotes, parseSharedTimer, parseSharedVote, remainingSeconds, splitPrivateDraft } from './facilitation';
+import { countVotes, FACILITATION_SCHEMA_VERSION, parseSharedTimer, parseSharedVote, remainingSeconds, splitPrivateDraft } from './facilitation';
 import { boardToSvg, drawBoardToCanvas } from './export';
 import type { SharedTimer, SharedVote } from './facilitation';
 import './style.css';
@@ -101,10 +101,13 @@ function App() {
     if (!roomId) { collabRef.current = null; facilitationRef.current = null; cursorPublisher.current = null; setRoomStatus('local'); setRoomUsers(1); setRemoteCursors([]); setTimerState(null); setVoteState(null); setVoteValues([]); setPresenterView(null); setFollowingPresenter(false); setIsPresenting(false); return; }
     if (!/^[a-zA-Z0-9-]{1,128}$/.test(roomId)) { setRoomStatus('offline'); setNotice('Invalid room code'); return; }
     setRoomStatus('connecting');
-    const ydoc = new Y.Doc(); const map = getObjectsMap(ydoc); const session = ydoc.getMap<unknown>('facilitation'); const votes = ydoc.getMap<string>('votes'); const origin = { client: ydoc.clientID }; const seedOrigin = { seed: true }; const undoManager = new Y.UndoManager(map, { trackedOrigins: new Set([origin]) });
+    const ydoc = new Y.Doc(); const map = getObjectsMap(ydoc); const session = ydoc.getMap<unknown>('facilitation'); const votes = ydoc.getMap<string>('votes'); if (session.get('schemaVersion') === undefined) session.set('schemaVersion', FACILITATION_SCHEMA_VERSION); const origin = { client: ydoc.clientID }; const seedOrigin = { seed: true }; const undoManager = new Y.UndoManager(map, { trackedOrigins: new Set([origin]) });
     const observer = () => { const safe = readValidObjectMap(map); if (safe.rejected) setNotice(`Ignored ${safe.rejected} invalid room item${safe.rejected === 1 ? '' : 's'}`); const next: BoardDoc = { schemaVersion: 1, items: safe.items }; setDoc(next); setSelected((current) => current && next.items.some((item) => item.id === current) ? current : null); };
     map.observe(observer);
     const updateFacilitation = () => {
+      if (session.get('schemaVersion') !== FACILITATION_SCHEMA_VERSION) {
+        setPresenterView(null); setTimerState(null); setVoteState(null); setVoteValues([]); setLocalVote(null); setNotice('Unsupported room state version'); return;
+      }
       const view = session.get('presenterView') as { x?: unknown; y?: unknown; scale?: unknown } | undefined;
       setPresenterView(view && typeof view.x === 'number' && Number.isFinite(view.x) && typeof view.y === 'number' && Number.isFinite(view.y) && typeof view.scale === 'number' && Number.isFinite(view.scale) ? { x: view.x, y: view.y, scale: Math.max(.25, Math.min(2.5, view.scale)) } : null);
       const vote = parseSharedVote(session.get('vote'));

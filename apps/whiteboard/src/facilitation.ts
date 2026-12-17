@@ -1,3 +1,4 @@
+export const FACILITATION_SCHEMA_VERSION = 1 as const;
 export type SharedTimer = { endsAt: number | null; durationSeconds: number; running: boolean };
 export type SharedVote = { id: string; prompt: string; options: string[]; active: boolean; startedAt: number };
 
