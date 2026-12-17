@@ -20,6 +20,11 @@ export type ItemContent = {
   /** Board items only: the board this card opens. */
   boardId?: string;
   tags?: string[];
+  /** Images only: display transforms and the extracted palette (hex colours). */
+  flipH?: boolean;
+  flipV?: boolean;
+  grayscale?: boolean;
+  palette?: string[];
   originalKey?: string;
   thumbKey?: string;
   mime?: string;
@@ -55,6 +60,7 @@ export type MoodDoc = { schemaVersion: 2; boards: Board[]; items: MoodItem[] };
 export const MAX_ITEMS = 5_000;
 export const MAX_BOARDS = 500;
 export const MAX_TAGS = 20;
+export const MAX_PALETTE_COLORS = 8;
 export const MAX_TAG_LENGTH = 40;
 const MAX_COORD = 1_000_000;
 const MAX_SIZE = 20_000;
@@ -214,8 +220,20 @@ export function validateMoodDoc(value: unknown): MoodDoc {
       out.pixelWidth = content.pixelWidth;
       out.pixelHeight = content.pixelHeight;
       if (content.crop !== undefined) out.crop = validateCrop(content.crop, label);
-    } else if (content.crop !== undefined) {
-      throw new Error(`${label} is a note and cannot be cropped`);
+      for (const key of ['flipH', 'flipV', 'grayscale'] as const) {
+        if (content[key] !== undefined) {
+          if (typeof content[key] !== 'boolean') throw new Error(`${label} has an invalid ${key}`);
+          out[key] = content[key] as boolean;
+        }
+      }
+      if (content.palette !== undefined) {
+        if (!Array.isArray(content.palette) || content.palette.length > MAX_PALETTE_COLORS || !content.palette.every((c) => typeof c === 'string' && /^#[\da-f]{6}$/i.test(c))) {
+          throw new Error(`${label} has an invalid palette`);
+        }
+        out.palette = content.palette as string[];
+      }
+    } else if (content.crop !== undefined || content.flipH !== undefined || content.flipV !== undefined || content.grayscale !== undefined || content.palette !== undefined) {
+      throw new Error(`${label} is a note and cannot be cropped, flipped, or given a palette`);
     }
     if (!isText(item.createdAt, 64) || !isText(item.updatedAt, 64)) throw new Error(`${label} has invalid timestamps`);
     const result: MoodItem = {

@@ -9,14 +9,25 @@ export type DetailsProps = {
   onSaveSource: (source: Source | undefined, tags: string[]) => void;
   onRenameBoard: (title: string) => void;
   onOpenBoard: () => void;
+  /** Images only: opens the reference view. */
+  onFocus?: () => void;
 };
 
 /** Source fields, tags, and (for board cards) the board's name. Values save on submit, so a half-typed URL never reaches storage. */
-export function DetailsPanel({ item, boardTitle, onSaveSource, onRenameBoard, onOpenBoard }: DetailsProps) {
+export function DetailsPanel({ item, boardTitle, onSaveSource, onRenameBoard, onOpenBoard, onFocus }: DetailsProps) {
   if (item.type === 'board') {
     return <BoardDetails title={boardTitle ?? ''} onRename={onRenameBoard} onOpen={onOpenBoard} />;
   }
-  return <SourceDetails item={item} onSave={onSaveSource} />;
+  return (
+    <>
+      {item.type === 'image' && onFocus && (
+        <button type="button" className="focus-open" onClick={onFocus}>
+          Reference view (F)
+        </button>
+      )}
+      <SourceDetails item={item} onSave={onSaveSource} />
+    </>
+  );
 }
 
 function SourceDetails({ item, onSave }: { item: MoodItem; onSave: DetailsProps['onSaveSource'] }) {

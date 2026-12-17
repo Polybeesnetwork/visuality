@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { FocusView } from './focus';
+import { arrangeItems } from './reference';
 import { createRoot } from 'react-dom/client';
 import { Group, Image as KonvaImage, Layer, Rect, Stage, Text, Transformer } from 'react-konva';
-import type Konva from 'konva';
+import Konva from 'konva';
 import { ACCEPTED_IMAGE_TYPES, prepareImage, isAcceptedImage } from './images';
 import { useOriginal, useThumbnail } from './media';
 import { boardRect, overlaps, selectOriginals, visibleItems } from './viewport';
@@ -71,6 +73,21 @@ function ItemNode({ item, wantOriginal, dimmed, card, onSelect, onChange, onEdit
   const thumbnail = useThumbnail(item.type === 'image' ? item.content.thumbKey : undefined);
   const original = useOriginal(item.type === 'image' ? item.content.originalKey : undefined, wantOriginal);
   const image = original ?? thumbnail;
+  const imageNode = useRef<Konva.Image>(null);
+  const grayscale = item.type === 'image' && !!item.content.grayscale;
+  // Grayscale is a Konva filter, which needs the node cached. Re-cache when the picture or its size changes.
+  useEffect(() => {
+    const node = imageNode.current;
+    if (!node) return;
+    if (grayscale) {
+      node.filters([Konva.Filters.Grayscale]);
+      node.cache();
+    } else {
+      node.clearCache();
+      node.filters([]);
+    }
+    node.getLayer()?.batchDraw();
+  }, [grayscale, image, item.w, item.h]);
   const common = {
     id: item.id,
     name: 'mood-item',
@@ -105,7 +122,18 @@ function ItemNode({ item, wantOriginal, dimmed, card, onSelect, onChange, onEdit
   return (
     <Group {...common}>
       {image ? (
-        <KonvaImage image={image} width={item.w} height={item.h} crop={visibleRect(image, item.content.crop)} />
+        <KonvaImage
+          ref={imageNode}
+          image={image}
+          width={item.w}
+          height={item.h}
+          crop={visibleRect(image, item.content.crop)}
+          // Flipping mirrors the picture around its own edge, so the position moves by the width or height.
+          x={item.content.flipH ? item.w : 0}
+          y={item.content.flipV ? item.h : 0}
+          scaleX={item.content.flipH ? -1 : 1}
+          scaleY={item.content.flipV ? -1 : 1}
+        />
       ) : (
         <Rect width={item.w} height={item.h} fill="#9aa0a6" cornerRadius={4} listening={false} />
       )}
@@ -137,6 +165,7 @@ export function App() {
   const nudgeRun = useRef<{ id: string; time: number } | null>(null);
   const [currentBoardId, setCurrentBoardId] = useState(ROOT_BOARD_ID);
   const [query, setQuery] = useState('');
+  const [focusId, setFocusId] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
 
   const docRef = useRef(doc);
@@ -273,6 +302,7 @@ export function App() {
             mime: prepared.mime,
             pixelWidth: prepared.width,
             pixelHeight: prepared.height,
+            ...(prepared.palette.length ? { palette: prepared.palette } : {}),
           },
           createdAt: now,
           updatedAt: now,
@@ -346,6 +376,31 @@ export function App() {
     else delete next.source;
     nudgeRun.current = null;
     persist({ ...docRef.current, items: docRef.current.items.map((candidate) => (candidate.id === item.id ? next : candidate)) });
+  };
+
+  /** Lays out the items on the current board in masonry columns, ordered by colour. One undo step. */
+  const arrange = () => {
+    if (!isReady) return;
+    const onBoard = itemsOnBoard(docRef.current, activeBoardId);
+    if (onBoard.length < 2) return;
+    const placed = new Map(arrangeItems(onBoard).map((position) => [position.id, position]));
+    const now = new Date().toISOString();
+    nudgeRun.current = null;
+    persist({
+      ...docRef.current,
+      items: docRef.current.items.map((item) => {
+        const position = placed.get(item.id);
+        return position ? { ...item, x: position.x, y: position.y, updatedAt: now } : item;
+      }),
+    });
+    setViewport({ x: 0, y: 0, scale: 1 });
+  };
+
+  /** Saves display transforms or a palette for one image. Each change is one undo step. */
+  const changeContent = (id: string, patch: Partial<MoodItem['content']>) => {
+    const current = docRef.current.items.find((item) => item.id === id);
+    if (!current) return;
+    patchItem(id, { content: { ...current.content, ...patch } });
   };
 
   /** Jumps to a search result: opens its board and centres it. */
@@ -475,6 +530,14 @@ export function App() {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (focusId) {
+        // The reference view owns the keyboard while it is open.
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setFocusId(null);
+        }
+        return;
+      }
       if (event.key.toLowerCase() === 'z' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         if (event.shiftKey) redo();
@@ -489,6 +552,12 @@ export function App() {
         addNote();
       } else if (event.key === 'Escape') {
         setSelectedId(null);
+      } else if (event.key.toLowerCase() === 'f' && !event.metaKey && !event.ctrlKey && selectedId) {
+        const selected = docRef.current.items.find((candidate) => candidate.id === selectedId);
+        if (selected?.type === 'image') {
+          event.preventDefault();
+          setFocusId(selected.id);
+        }
       } else if (event.key === '/' && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         searchInput.current?.focus();
@@ -543,6 +612,7 @@ export function App() {
   const drawn = visibleItems(items, viewport, size, selectedId);
   const wantedOriginals = selectOriginals(items, viewport, size, dpr);
   const selectedItem = doc.items.find((item) => item.id === selectedId);
+  const focusedItem = focusId ? doc.items.find((item) => item.id === focusId && item.type === 'image') : undefined;
   const isReady = loadState === 'ready';
   let body: ReactNode = null;
   if (loadState === 'ready' && items.length === 0) {
@@ -557,6 +627,7 @@ export function App() {
           <button onClick={() => fileInput.current?.click()} disabled={!isReady}>Add images</button>
           <button onClick={() => addNote()} disabled={!isReady} aria-keyshortcuts="N">Add note</button>
           <button onClick={addBoardCard} disabled={!isReady}>Add board</button>
+          <button onClick={arrange} disabled={!isReady || items.length < 2} aria-label="Arrange items by colour">Arrange</button>
           <button onClick={undo} disabled={history.undo === 0 || !isReady} aria-label="Undo" aria-keyshortcuts="Control+Z">Undo</button>
           <button onClick={redo} disabled={history.redo === 0 || !isReady} aria-label="Redo" aria-keyshortcuts="Control+Shift+Z">Redo</button>
           <button onClick={() => selectedId && removeItem(selectedId)} disabled={!selectedItem} aria-label="Delete selected item">Delete</button>
@@ -713,6 +784,7 @@ export function App() {
               onSaveSource={(source, tags) => saveDetails(selectedItem, source, tags)}
               onRenameBoard={(title) => selectedItem.content.boardId && renameBoard(selectedItem.content.boardId, title)}
               onOpenBoard={() => selectedItem.content.boardId && openBoard(selectedItem.content.boardId)}
+              onFocus={() => setFocusId(selectedItem.id)}
             />
           </aside>
         )}
@@ -730,6 +802,9 @@ export function App() {
               ))}
             </ul>
           </aside>
+        )}
+        {focusedItem && (
+          <FocusView key={focusedItem.id} item={focusedItem} onClose={() => setFocusId(null)} onChange={(patch) => changeContent(focusedItem.id, patch)} />
         )}
         <p className="drop-hint">Drag to pan · scroll to zoom · Delete removes the selected item</p>
       </div>

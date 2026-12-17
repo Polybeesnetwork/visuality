@@ -451,7 +451,7 @@ test.describe('moodboard theme', () => {
   });
 });
 
-type StoredItem = { id: string; type: string; x: number; y: number; boardId: string; source?: { url?: string; author?: string; date?: string; note?: string }; content: { tags?: string[]; boardId?: string } };
+type StoredItem = { id: string; type: string; x: number; y: number; w: number; h: number; boardId: string; source?: { url?: string; author?: string; date?: string; note?: string }; content: { tags?: string[]; boardId?: string; flipH?: boolean; flipV?: boolean; grayscale?: boolean; palette?: string[] } };
 
 /** Reads one stored item straight from IndexedDB, so tests check what is saved rather than what is drawn. */
 function readStoredItem(page: Page, index = 0): Promise<StoredItem | null> {
@@ -624,5 +624,133 @@ test.describe('moodboard upgrade', () => {
     expect(stored.schemaVersion).toBe(2);
     expect(stored.boards).toHaveLength(1);
     expect(stored.items.every((item) => item.boardId === 'root')).toBe(true);
+  });
+});
+
+type BandSpec = { width: number; height: number; bands: string[] };
+
+/** Adds PNG images made of vertical colour bands, drawn in the page. Waits until the status shows `total` items. */
+async function addBandImages(page: Page, specs: BandSpec[], total: number): Promise<void> {
+  await page.evaluate(async (list) => {
+    const transfer = new DataTransfer();
+    for (const [index, spec] of list.entries()) {
+      const canvas = document.createElement('canvas');
+      canvas.width = spec.width;
+      canvas.height = spec.height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('No canvas');
+      const band = spec.width / spec.bands.length;
+      spec.bands.forEach((color, i) => {
+        context.fillStyle = color;
+        context.fillRect(i * band, 0, band + 1, spec.height);
+      });
+      const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png'));
+      transfer.items.add(new File([blob], `bands-${index}.png`, { type: 'image/png' }));
+    }
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Choose images"]');
+    if (!input) throw new Error('No file input');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, specs);
+  await expect(page.getByRole('status')).toContainText(`${total} ${total === 1 ? 'item' : 'items'} · saved on this device`, { timeout: 60_000 });
+}
+
+test.describe('moodboard reference mode', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+  });
+
+  test('flips and greys an image in reference view, and the choice is saved', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.locator('input[aria-label="Choose images"]').setInputFiles(PNG);
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.keyboard.press('f');
+
+    const view = page.getByRole('dialog', { name: /Reference view/ });
+    await expect(view).toBeVisible();
+    await view.getByRole('button', { name: 'Flip horizontally' }).click();
+    await expect(view.getByRole('button', { name: 'Flip horizontally' })).toHaveAttribute('aria-pressed', 'true');
+    await view.getByRole('button', { name: 'Grayscale' }).click();
+    await expect(page.locator('.focus-image')).toHaveCSS('filter', 'grayscale(1)');
+    await expect.poll(async () => (await readStoredItem(page))?.content.flipH).toBe(true);
+    await expect.poll(async () => (await readStoredItem(page))?.content.grayscale).toBe(true);
+
+    await page.keyboard.press('Escape');
+    await expect(view).toBeHidden();
+    await page.reload();
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.keyboard.press('f');
+    await expect(page.getByRole('button', { name: 'Grayscale' })).toHaveAttribute('aria-pressed', 'true');
+    // The board draws the same flipped, greyscale image without errors.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.board')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('the colour picker reads the pixel under the pointer, mirrored when the image is flipped', async ({ page }) => {
+    // Three bands: red on the left third, green in the middle, blue on the right.
+    await addBandImages(page, [{ width: 120, height: 60, bands: ['#ff0000', '#00ff00', '#0000ff'] }], 1);
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.keyboard.press('f');
+    const box = (await page.locator('.focus-image').boundingBox())!;
+    // 15% across the image, halfway down: inside the left (red) band.
+    const spot = { x: box.x + box.width * 0.15, y: box.y + box.height * 0.5 };
+
+    await page.mouse.click(spot.x, spot.y);
+    await expect(page.locator('.focus-picks')).toContainText('Picked #ff0000');
+
+    // Flipping mirrors the picture, so the same screen spot now shows the blue band.
+    await page.getByRole('button', { name: 'Flip horizontally' }).click();
+    await expect(page.getByRole('button', { name: 'Flip horizontally' })).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.click(spot.x, spot.y);
+    await expect(page.locator('.focus-picks')).toContainText('Picked #0000ff');
+  });
+
+  test('extracts a palette of the image colours, saved with the item', async ({ page }) => {
+    await addBandImages(page, [{ width: 120, height: 60, bands: ['#ff0000', '#00ff00', '#0000ff'] }], 1);
+    await expect.poll(async () => (await readStoredItem(page))?.content.palette?.length ?? 0).toBeGreaterThan(0);
+    const palette = (await readStoredItem(page))!.content.palette!;
+    // WebP thumbnails are lossy, so each colour is checked to be close to the expected band rather than equal to it.
+    const near = (hex: string, [r, g, b]: [number, number, number]) => {
+      const n = parseInt(hex.slice(1), 16);
+      return Math.abs(((n >> 16) & 255) - r) + Math.abs(((n >> 8) & 255) - g) + Math.abs((n & 255) - b) < 90;
+    };
+    for (const expected of [[255, 0, 0], [0, 255, 0], [0, 0, 255]] as Array<[number, number, number]>) {
+      expect(palette.some((hex: string) => near(hex, expected))).toBe(true);
+    }
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.keyboard.press('f');
+    await expect(page.getByRole('dialog').getByRole('button', { name: /^Pick #/ })).toHaveCount(palette.length);
+  });
+
+  test('arrange lays items out without overlap, the same way each time', async ({ page }) => {
+    await addBandImages(
+      page,
+      [
+        { width: 300, height: 200, bands: ['#ff0000'] },
+        { width: 200, height: 300, bands: ['#0000ff'] },
+        { width: 320, height: 240, bands: ['#00ff00'] },
+      ],
+      3,
+    );
+    await expect.poll(async () => (await readStoredItem(page, 2))?.content.palette?.length ?? 0).toBeGreaterThan(0);
+
+    const positions = async () => Promise.all([0, 1, 2].map(async (i) => (await readStoredItem(page, i))!));
+    await page.getByRole('button', { name: 'Arrange items by colour' }).click();
+    const first = await positions();
+    for (const [index, a] of first.entries()) {
+      for (const b of first.slice(index + 1)) {
+        const apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+        expect(apart).toBe(true);
+      }
+    }
+
+    await page.getByRole('button', { name: 'Arrange items by colour' }).click();
+    await page.getByRole('button', { name: 'Arrange items by colour' }).click();
+    const again = await positions();
+    expect(again.map((item) => [item.x, item.y])).toEqual(first.map((item) => [item.x, item.y]));
   });
 });

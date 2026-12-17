@@ -1,6 +1,6 @@
 # Moodboard — plan (awaiting approval)
 
-Status: **M1 and M2 built.** M2 bumps the document to schema version 2 (boards and tags) with a migration from version 1. The four open decisions were proceeded with their recommended defaults (npm, own modules, raster-only, no preview server) on the user's "continue" instruction; the user may still redirect any of them. See `README.md` for what works and what remains.
+Status: **M1, M2 and M3 built.** M2 bumps the document to schema version 2 (boards and tags) with a migration from version 1. M3 adds reference mode; flip is stored as two booleans (`flipH`, `flipV`) rather than one `'h' | 'v'` value, so both axes can be flipped. The four open decisions were proceeded with their recommended defaults (npm, own modules, raster-only, no preview server) on the user's "continue" instruction; the user may still redirect any of them. See `README.md` for what works and what remains.
 
 Source brief: `command.md`, item 2.
 

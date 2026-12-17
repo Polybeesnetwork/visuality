@@ -117,3 +117,25 @@ describe('nested boards and tags (schema version 2)', () => {
     expect([...referencedBlobKeys(validateMoodDoc(v2({ items: [image2] })))].sort()).toEqual(['orig-img-1', 'thumb-img-1']);
   });
 });
+
+describe('reference fields (schema version 2)', () => {
+  const root = { id: 'root', title: 'Main', parentId: null };
+  const v2 = (item: Record<string, unknown>) => ({ schemaVersion: 2, boards: [root], items: [{ ...image, boardId: 'root', ...item }] });
+  const withContent = (content: Record<string, unknown>) => v2({ content: { ...image.content, ...content } });
+
+  it('keeps flips, grayscale and a palette on images', () => {
+    const doc = validateMoodDoc(withContent({ flipH: true, flipV: false, grayscale: true, palette: ['#ff0000', '#00ff00'] }));
+    expect(doc.items[0].content).toMatchObject({ flipH: true, flipV: false, grayscale: true, palette: ['#ff0000', '#00ff00'] });
+  });
+
+  it('rejects malformed reference fields', () => {
+    expect(() => validateMoodDoc(withContent({ flipH: 'yes' }))).toThrow('invalid flipH');
+    expect(() => validateMoodDoc(withContent({ grayscale: 1 }))).toThrow('invalid grayscale');
+    expect(() => validateMoodDoc(withContent({ palette: ['red'] }))).toThrow('invalid palette');
+    expect(() => validateMoodDoc(withContent({ palette: Array(9).fill('#000000') }))).toThrow('invalid palette');
+  });
+
+  it('does not allow reference fields on notes', () => {
+    expect(() => validateMoodDoc(v2({ type: 'note', content: { text: 'x', grayscale: true } }))).toThrow('cannot be cropped, flipped, or given a palette');
+  });
+});

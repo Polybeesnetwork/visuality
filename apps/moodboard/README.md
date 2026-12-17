@@ -42,8 +42,19 @@ Known limits (M2):
 - The view resets to the default when you open a board. Navigation is not in undo history.
 - Search matches text and metadata only, not image content.
 
+M3 (reference mode):
+- Select an image and press **F** (or **Reference view** in the details panel) to open it large. Escape or **Close** returns to the board.
+- **Flip horizontally**, **Flip vertically**, and **Grayscale** apply to the image on the board too. They are saved with the item and each change is one undo step.
+- **Colour picker:** click the image to read the colour under the pointer. A flipped image is sampled as you see it. Recent picks are listed; click a palette swatch to pick it.
+- **Palette:** six colours (or fewer, when the image has fewer). Extracted from the thumbnail at import, and for items saved before this release the first time they are opened in reference view. Colours that cover most of an image come first.
+- **Arrange** lays out the items on the current board in masonry columns, ordered by the dominant colour of each palette, then by creation time. The same items always get the same positions. The view resets to the origin. One undo step.
+
+Known limits (M3):
+- Palettes are approximate for photographs (median cut). Images with only a few colours are exact.
+- Arrange packs by estimated height and does not resize items.
+- Flip and grayscale are display settings. The original file is not changed.
+
 Not yet built (later milestones):
-- Reference mode, palette extraction, auto-arrange (M3).
 - PNG and ZIP export and import (M4).
 
 ## Data
@@ -53,7 +64,7 @@ The document is `{ schemaVersion: 1, items: [...] }` and is validated on every l
 ## Tests
 
 - `npm run test` runs the unit tests for the model (including the version 1 to 2 migration and the board tree rules), boards, search and tag parsing, crop validation, image sizing, viewport culling, the decode limiter, storage errors, and backup encoding.
-- `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, pinch-zoom, keyboard moving and selection, the theme toggle, source fields and link safety, tags, search, nested boards, shortcuts for boards and search, and upgrading a version 1 board.
+- `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, pinch-zoom, keyboard moving and selection, the theme toggle, source fields and link safety, tags, search, nested boards, shortcuts for boards and search, upgrading a version 1 board, and reference mode (flip, grayscale, colour picker with flip, palette, arrange).
 - The storage-full test makes the next IndexedDB write fail with `QuotaExceededError`, then checks the message, the unchanged board, and the board after reload.
 - The large-board tests add 200 synthetic 4000 × 3000 JPEGs (drawn in the page, nothing committed). They check that only visible items are drawn, that originals load only when zoomed in and are released on reset, and they report frame times while panning.
 
