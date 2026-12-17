@@ -4,7 +4,7 @@ Run the Vite app from the repository root with `npm run dev:whiteboard`. To enab
 
 ## Local-first use
 
-Without a room, the board is saved in this browser's `localStorage`. In a room, Yjs document updates are also persisted locally in IndexedDB. **Export JSON regularly for backup.** JSON restore accepts validated version-1 documents only; there is not yet a migration path.
+Without a room, the board is saved in this browser's `localStorage`. In a room, Yjs document updates are also persisted locally in IndexedDB. **Export JSON regularly for backup.** JSON restore accepts validated version-1 documents, which is the only schema the whiteboard has ever written. A migration path is needed only when a version 2 exists.
 
 ## Live rooms (early M2)
 
