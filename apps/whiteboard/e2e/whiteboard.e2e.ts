@@ -119,4 +119,24 @@ test.describe('whiteboard browser smoke tests', () => {
       await guestContext.close();
     }
   });
+
+  test('restores a board from its exported JSON file', async ({ page }, testInfo) => {
+    await page.getByRole('button', { name: 'Note (N)' }).click();
+    await page.locator('canvas').click({ position: { x: 240, y: 150 } });
+    await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('visuality.whiteboard.v1') ?? '{"items":[]}').items.length)).toBe(1);
+
+    await page.getByText('Export', { exact: true }).click();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'JSON', exact: true }).click();
+    const exported = testInfo.outputPath('whiteboard.json');
+    await (await downloadPromise).saveAs(exported);
+
+    await page.evaluate(() => localStorage.removeItem('visuality.whiteboard.v1'));
+    await page.reload();
+    await expect(page.locator('canvas')).toBeVisible();
+    await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('visuality.whiteboard.v1') ?? '{"items":[]}').items.length)).toBe(0);
+
+    await page.locator('input[type="file"]').setInputFiles(exported);
+    await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('visuality.whiteboard.v1') ?? '{"items":[]}').items.map((item: { type: string }) => item.type))).toEqual(['note']);
+  });
 });
