@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { applyItemDelta, getObjectsMap, readObjectMap, reconcileObjectMap } from './collaboration';
+import { applyItemDelta, getObjectsMap, readObjectMap, readValidObjectMap, reconcileObjectMap } from './collaboration';
+import { validateBoard } from './document';
 import type { BoardItem } from './document';
 
 const item = (id: string, text: string, z = 1): BoardItem => ({ id, type: 'note', x: 0, y: 0, w: 100, h: 80, z, content: { text }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
@@ -54,5 +55,14 @@ describe('Yjs object map', () => {
     expect(readObjectMap(getObjectsMap(b)).map((entry) => entry.id).sort()).toEqual(expected);
     const late = new Y.Doc(); Y.applyUpdate(late, Y.encodeStateAsUpdate(a));
     expect(readObjectMap(getObjectsMap(late))).toEqual(readObjectMap(getObjectsMap(a)));
+  });
+
+  it('keeps valid room objects visible when a remote value is malformed', () => {
+    const map = getObjectsMap(new Y.Doc());
+    map.set('valid', item('valid', 'keep me'));
+    map.set('bad', { ...item('wrong-key', 'drop me'), x: Infinity } as BoardItem);
+    map.set('mismatch', item('another-id', 'drop me') as BoardItem);
+    const normalized = validateBoard({ schemaVersion: 1, items: [item('valid', 'keep me')] }).items;
+    expect(readValidObjectMap(map)).toEqual({ items: normalized, rejected: 2 });
   });
 });

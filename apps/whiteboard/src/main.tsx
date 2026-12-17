@@ -5,7 +5,7 @@ import type Konva from 'konva';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
-import { applyItemDelta, getObjectsMap, readObjectMap, reconcileObjectMap } from './collaboration';
+import { applyItemDelta, getObjectsMap, readValidObjectMap, reconcileObjectMap } from './collaboration';
 import type { BoardObjectsMap } from './collaboration';
 import { emptyDoc, validateBoard } from './document';
 import type { BoardDoc, BoardItem, ItemType } from './document';
@@ -86,7 +86,7 @@ function App() {
     if (!/^[a-zA-Z0-9-]{1,128}$/.test(roomId)) { setRoomStatus('offline'); setNotice('Invalid room code'); return; }
     setRoomStatus('connecting');
     const ydoc = new Y.Doc(); const map = getObjectsMap(ydoc); const session = ydoc.getMap<unknown>('facilitation'); const votes = ydoc.getMap<string>('votes'); const origin = { client: ydoc.clientID }; const seedOrigin = { seed: true }; const undoManager = new Y.UndoManager(map, { trackedOrigins: new Set([origin]) });
-    const observer = () => { try { const next = validateBoard({ schemaVersion: 1, items: readObjectMap(map) }); setDoc(next); setSelected((current) => current && next.items.some((item) => item.id === current) ? current : null); } catch { setNotice('Ignored invalid room update'); } };
+    const observer = () => { const safe = readValidObjectMap(map); if (safe.rejected) setNotice(`Ignored ${safe.rejected} invalid room item${safe.rejected === 1 ? '' : 's'}`); const next: BoardDoc = { schemaVersion: 1, items: safe.items }; setDoc(next); setSelected((current) => current && next.items.some((item) => item.id === current) ? current : null); };
     map.observe(observer);
     const updateFacilitation = () => {
       const view = session.get('presenterView') as { x?: unknown; y?: unknown; scale?: unknown } | undefined;
@@ -128,7 +128,9 @@ function App() {
     if (collabRef.current) {
       applyItemDelta(collabRef.current.map, doc.items, nextItems, collabRef.current.origin);
       // applyItemDelta preserves objects that arrived from another peer after our last render.
-      setDoc({ schemaVersion: 1, items: readObjectMap(collabRef.current.map) });
+      const safe = readValidObjectMap(collabRef.current.map);
+      if (safe.rejected) setNotice(`Ignored ${safe.rejected} invalid room item${safe.rejected === 1 ? '' : 's'}`);
+      setDoc({ schemaVersion: 1, items: safe.items });
     } else {
       setDoc((current) => ({ ...current, items: nextItems }));
     }

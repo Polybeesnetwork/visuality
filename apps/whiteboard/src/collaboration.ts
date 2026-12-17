@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { validateBoard } from './document';
 import type { BoardItem } from './document';
 
 export const OBJECTS_MAP = 'objects';
@@ -34,4 +35,22 @@ export function applyItemDelta(map: BoardObjectsMap, before: BoardItem[], after:
 
 export function readObjectMap(map: BoardObjectsMap): BoardItem[] {
   return [...map.values()].map((item) => structuredClone(item)).sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+}
+
+/** Validate each remote value independently so one malformed peer update cannot hide the whole board. */
+export function readValidObjectMap(map: BoardObjectsMap): { items: BoardItem[]; rejected: number } {
+  const items: BoardItem[] = [];
+  const seen = new Set<string>();
+  let rejected = 0;
+  for (const [key, raw] of map.entries()) {
+    try {
+      const item = validateBoard({ schemaVersion: 1, items: [structuredClone(raw)] }).items[0];
+      if (!item || item.id !== key || seen.has(item.id)) throw new Error('Invalid object map entry');
+      seen.add(item.id);
+      items.push(item);
+    } catch {
+      rejected += 1;
+    }
+  }
+  return { items: items.sort((a, b) => a.z - b.z || a.id.localeCompare(b.id)), rejected };
 }
