@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { strFromU8, unzipSync } from 'fflate';
 
 // Fixtures: a 1x1 PNG (exercises real decode, thumbnail and IndexedDB storage) and an SVG that must be refused.
 const PNG = new URL('./fixtures/reference.png', import.meta.url).pathname;
@@ -752,5 +754,225 @@ test.describe('moodboard reference mode', () => {
     await page.getByRole('button', { name: 'Arrange items by colour' }).click();
     const again = await positions();
     expect(again.map((item) => [item.x, item.y])).toEqual(first.map((item) => [item.x, item.y]));
+  });
+});
+
+/** Base64 of raw bytes, without Node's Buffer. */
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/** Reads the whole saved document from IndexedDB. */
+function readStoredDoc(page: Page): Promise<{ schemaVersion: number; boards: Array<{ id: string; title: string; parentId: string | null }>; items: StoredItem[] }> {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('visuality-moodboard');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const read = request.result.transaction('doc').objectStore('doc').get('current');
+      read.onsuccess = () => {
+        request.result.close();
+        resolve(read.result);
+      };
+      read.onerror = () => reject(read.error);
+    };
+  }));
+}
+
+test.describe('moodboard archive, PNG export and quota', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+  });
+
+  test('exports a ZIP and restores positions, sources and nested boards exactly in a new profile', async ({ page, browser }, testInfo) => {
+    await page.locator('input[aria-label="Choose images"]').setInputFiles(PNG);
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.getByLabel('Source URL').fill('https://example.com/lamp');
+    await page.getByLabel('Author').fill('Ada, L.');
+    await page.getByLabel('Date').fill('2026-03-14');
+    await page.getByLabel('Note', { exact: true }).fill('Brass lamp');
+    await page.getByLabel('Tags').fill('warm, brass');
+    await page.getByRole('button', { name: 'Save details' }).click();
+    await expect.poll(async () => (await readStoredItem(page))?.source?.author).toBe('Ada, L.');
+
+    // A note moved with the keyboard, so its position is not the default one.
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+    await clickStoredItem(page, (await readStoredItem(page, 1))!);
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+
+    // A nested board: add a card, open it with Enter, and put a note inside.
+    await page.getByRole('button', { name: 'Add board' }).click();
+    await expect(page.getByRole('status')).toContainText('3 items · saved on this device');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('4 items · saved on this device');
+    await expect.poll(async () => (await readStoredDoc(page)).boards.length).toBe(2);
+
+    const before = await readStoredDoc(page);
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export ZIP archive' }).click();
+    const zipPath = testInfo.outputPath('moodboard-archive.zip');
+    await (await downloadPromise).saveAs(zipPath);
+
+    // What is inside the archive: the manifest, the original, and a readable sources list.
+    const entries = unzipSync(readFileSync(zipPath));
+    expect(Object.keys(entries).sort()).toEqual(expect.arrayContaining(['manifest.json', 'sources.csv', 'originals/0.png']));
+    expect(strFromU8(entries['sources.csv'])).toContain('https://example.com/lamp');
+
+    // A fresh profile (empty storage) restores the archive exactly.
+    const fresh = await browser.newContext({ baseURL: testInfo.project.use.baseURL });
+    try {
+      const other = await fresh.newPage();
+      await other.goto('/');
+      await expect(other.getByRole('status')).toContainText('saved on this device');
+      await other.locator('input[aria-label="Choose ZIP archive"]').setInputFiles(zipPath);
+      await expect(other.getByRole('status')).toContainText('4 items · saved on this device');
+      expect(await readStoredDoc(other)).toEqual(before);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  test('a full storage quota shows a clear error and loses nothing', async ({ page }, testInfo) => {
+    // Makes IndexedDB writes fail with the same error a full quota produces. The app's real error handling runs.
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+        if ((window as unknown as { quotaFull?: boolean }).quotaFull) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        return put.apply(this, args);
+      } as typeof put;
+    });
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+    const zipPath = testInfo.outputPath('two-items.zip');
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export ZIP archive' }).click();
+    await (await downloadPromise).saveAs(zipPath);
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    const before = await readStoredDoc(page);
+
+    await page.evaluate(() => { (window as unknown as { quotaFull?: boolean }).quotaFull = true; });
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('alert')).toContainText('Device storage is full. Nothing was changed.');
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+
+    // Restoring a larger archive while full is refused too, and the stored board is unchanged.
+    await page.locator('input[aria-label="Choose ZIP archive"]').setInputFiles(zipPath);
+    await expect(page.getByRole('alert')).toContainText('Device storage is full');
+    expect(await readStoredDoc(page)).toEqual(before);
+
+    // Once space is available, the same actions work, and the stored board is still the one before the failures.
+    await page.evaluate(() => { (window as unknown as { quotaFull?: boolean }).quotaFull = false; });
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
+    expect(await readStoredDoc(page)).toEqual(before);
+  });
+
+  test('restores a version 1 JSON backup and moves its items to the main board', async ({ page }, testInfo) => {
+    const png = `data:image/png;base64,${toBase64(readFileSync(PNG))}`;
+    const now = new Date().toISOString();
+    const backupPath = testInfo.outputPath('v1-backup.json');
+    writeFileSync(backupPath, JSON.stringify({
+      format: 'visuality-moodboard-backup',
+      schemaVersion: 1,
+      doc: {
+        schemaVersion: 1,
+        items: [
+          { id: 'legacy-note', type: 'note', x: 40, y: 40, w: 220, h: 120, z: 1, content: { text: 'From version one' }, createdAt: now, updatedAt: now },
+          { id: 'legacy-image', type: 'image', x: 300, y: 40, w: 120, h: 80, z: 2, content: { originalKey: 'legacy-original', thumbKey: 'legacy-thumb', mime: 'image/png', pixelWidth: 1, pixelHeight: 1 }, source: { url: 'https://example.com/old' }, createdAt: now, updatedAt: now },
+        ],
+      },
+      blobs: { 'legacy-original': png, 'legacy-thumb': png },
+    }));
+
+    await page.locator('input[aria-label="Choose JSON backup"]').setInputFiles(backupPath);
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+    const stored = await readStoredDoc(page);
+    expect(stored.schemaVersion).toBe(2);
+    expect(stored.boards.map((board) => board.id)).toEqual(['root']);
+    expect(stored.items.map((item) => item.boardId)).toEqual(['root', 'root']);
+    expect(stored.items[0].content).toMatchObject({ text: 'From version one' });
+    expect(stored.items[1].source).toEqual({ url: 'https://example.com/old' });
+  });
+
+  test('exports the current board as a PNG that honours a flip and keeps the colours', async ({ page }, testInfo) => {
+    await addBandImages(page, [{ width: 120, height: 60, bands: ['#ff0000', '#00ff00', '#0000ff'] }], 1);
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.keyboard.press('f');
+    await page.getByRole('button', { name: 'Flip horizontally' }).click();
+    await page.keyboard.press('Escape');
+    const item = (await readStoredItem(page))!;
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export this board as PNG' }).click();
+    const pngPath = testInfo.outputPath('board.png');
+    await (await downloadPromise).saveAs(pngPath);
+    const bytes = readFileSync(pngPath);
+    expect(String.fromCharCode(...bytes.subarray(1, 4))).toBe('PNG');
+
+    // Decode in the browser and sample the left and right thirds of the picture.
+    const sample = await page.evaluate(async ({ base64, w, h }: { base64: string; w: number; h: number }) => {
+      const blob = new Blob([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], { type: 'image/png' });
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(bitmap, 0, 0);
+      // The export pads each item by 24 px on every side.
+      const at = (fx: number) => Array.from(context.getImageData(Math.round(24 + w * fx), Math.round(24 + h / 2), 1, 1).data.slice(0, 3));
+      return { width: bitmap.width, height: bitmap.height, left: at(1 / 6), right: at(5 / 6), expectedWidth: w + 48 };
+    }, { base64: toBase64(bytes), w: item.w, h: item.h });
+
+    expect(sample.width).toBe(sample.expectedWidth);
+    // Flipped: the blue band is now on the left, and the red band on the right.
+    const [lr, lg, lb] = sample.left;
+    const [rr, rg, rb] = sample.right;
+    expect(lb).toBeGreaterThan(200);
+    expect(lr).toBeLessThan(80);
+    expect(rr).toBeGreaterThan(200);
+    expect(rg).toBeLessThan(80);
+    expect(rb).toBeLessThan(80);
+    expect(lg).toBeLessThan(80);
+  });
+
+  test('the PNG export draws a grayscale image in grey', async ({ page }, testInfo) => {
+    await addBandImages(page, [{ width: 120, height: 60, bands: ['#ff0000', '#00ff00', '#0000ff'] }], 1);
+    await clickStoredItem(page, (await readStoredItem(page))!);
+    await page.keyboard.press('f');
+    await page.getByRole('button', { name: 'Grayscale' }).click();
+    await page.keyboard.press('Escape');
+    const item = (await readStoredItem(page))!;
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export this board as PNG' }).click();
+    const pngPath = testInfo.outputPath('grey.png');
+    await (await downloadPromise).saveAs(pngPath);
+    const base64 = toBase64(readFileSync(pngPath));
+
+    const centre = await page.evaluate(async ({ data, x, y }: { data: string; x: number; y: number }) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: 'image/png' }));
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(bitmap, 0, 0);
+      return Array.from(context.getImageData(x, y, 1, 1).data.slice(0, 3));
+    }, { data: base64, x: Math.round(24 + item.w / 6), y: Math.round(24 + item.h / 2) });
+
+    // The red band (the left third) is no longer red: its three channels are equal, within rounding.
+    const [r, g, b] = centre;
+    expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(4);
+    expect(r).toBeGreaterThan(20);
   });
 });

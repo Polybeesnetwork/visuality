@@ -1,6 +1,6 @@
 # Moodboard — plan (awaiting approval)
 
-Status: **M1, M2 and M3 built.** M2 bumps the document to schema version 2 (boards and tags) with a migration from version 1. M3 adds reference mode; flip is stored as two booleans (`flipH`, `flipV`) rather than one `'h' | 'v'` value, so both axes can be flipped. The four open decisions were proceeded with their recommended defaults (npm, own modules, raster-only, no preview server) on the user's "continue" instruction; the user may still redirect any of them. See `README.md` for what works and what remains.
+Status: **M1 to M4 built.** M2 bumps the document to schema version 2 (boards and tags) with a migration from version 1. M3 adds reference mode; flip is stored as two booleans (`flipH`, `flipV`) rather than one `'h' | 'v'` value, so both axes can be flipped. M4 adds the ZIP archive (`archive.ts`, `fflate`), PNG export of the current board (`export.ts`), and the quota and v1 restore tests. The archive keeps originals and thumbnails as separate files and writes a `sources.csv` for reading. Import uses only the manifest. The four open decisions were proceeded with their recommended defaults (npm, own modules, raster-only, no preview server) on the user's "continue" instruction; the user may still redirect any of them. See `README.md` for what works and what remains.
 
 Source brief: `command.md`, item 2.
 
@@ -51,7 +51,7 @@ No dependency is added until its license is recorded in `DEPENDENCIES.md`.
 1. **M1 — Board basics.** Drag, drop and paste images; notes; move, resize and crop. Persist to IndexedDB with thumbnails. Undo/redo, keyboard shortcuts, light/dark, touch pan and zoom, accessible controls. Tests: document validation, storage quota error path, thumbnail generation, Playwright drag-drop.
 2. **M2 — Provenance.** Source URL, author and date per item; tags; search; nested boards. Tests: source validation (rejects non-http URLs as links), search, nested-board navigation.
 3. **M3 — Reference mode.** Focus one item; flip; grayscale; color picker; palette extraction; auto-arrange. Tests: flip/grayscale transforms, palette output for a fixture image, arrange determinism.
-4. **M4 — Export.** PNG of the visible board, and a ZIP containing originals plus a sources list. Import of that ZIP. Tests: ZIP round trip restores positions and sources exactly; malicious ZIP paths are rejected; PNG export in Chromium.
+4. **M4 — Export.** PNG of the current board (all its items, not only what is visible; scaled to 4096 px at most), and a ZIP containing originals plus a sources list. Import of that ZIP. Tests: ZIP round trip restores positions and sources exactly in a fresh profile; malicious ZIP paths and mismatched images are rejected; PNG export in Chromium (flip and grayscale sampled).
 
 Each milestone runs, is tested, and gets its own commit.
 

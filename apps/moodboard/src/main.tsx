@@ -28,6 +28,8 @@ import { searchItems } from './search';
 import { DetailsPanel } from './details';
 import { commit, getBlob, loadDoc, removeOrphanBlobs, requestPersistence } from './storage';
 import { decodeBackup, encodeBackup, MAX_BACKUP_CHARS } from './backup';
+import { readArchive, writeArchive } from './archive';
+import { renderBoardPng, MAX_EXPORT_EDGE } from './export';
 import './style.css';
 
 const NOTE_SIZE = { w: 240, h: 140 };
@@ -162,6 +164,7 @@ export function App() {
   const undoStack = useRef<MoodDoc[]>([]);
   const redoStack = useRef<MoodDoc[]>([]);
   const restoreInput = useRef<HTMLInputElement>(null);
+  const archiveInput = useRef<HTMLInputElement>(null);
   const nudgeRun = useRef<{ id: string; time: number } | null>(null);
   const [currentBoardId, setCurrentBoardId] = useState(ROOT_BOARD_ID);
   const [query, setQuery] = useState('');
@@ -463,6 +466,42 @@ export function App() {
     }
   };
 
+  /** ZIP archive: every original image plus the document. Preferred over JSON for large boards. */
+  const exportArchive = async () => {
+    if (!isReady) return;
+    try {
+      const archive = await writeArchive(docRef.current, getBlob);
+      download(archive, 'moodboard-archive.zip');
+      setNotice('');
+    } catch (error) {
+      setNotice((error as Error).message);
+    }
+  };
+
+  /** The current board as one PNG, drawn from the stored originals. */
+  const exportPng = async () => {
+    if (!isReady) return;
+    try {
+      const { blob, scale } = await renderBoardPng(docRef.current, activeBoardId, getBlob);
+      download(blob, 'moodboard-board.png');
+      setNotice(scale < 1 ? `The board was scaled to ${Math.round(scale * 100)}% so the image fits in ${MAX_EXPORT_EDGE} pixels.` : '');
+    } catch (error) {
+      setNotice((error as Error).message);
+    }
+  };
+
+  const restoreArchive = async (file: File) => {
+    if (loadState !== 'ready') return;
+    try {
+      const { doc: restored, blobs } = await readArchive(file);
+      setSelectedId(null);
+      // Like the JSON restore: replaces the board in one transaction, and leaves old blobs for undo.
+      persist(restored, blobs, []);
+    } catch (error) {
+      setNotice(`Could not restore: ${(error as Error).message}. Nothing was changed.`);
+    }
+  };
+
   const restoreBackup = async (file: File) => {
     if (loadState !== 'ready') return;
     if (file.size > MAX_BACKUP_CHARS) {
@@ -631,8 +670,12 @@ export function App() {
           <button onClick={undo} disabled={history.undo === 0 || !isReady} aria-label="Undo" aria-keyshortcuts="Control+Z">Undo</button>
           <button onClick={redo} disabled={history.redo === 0 || !isReady} aria-label="Redo" aria-keyshortcuts="Control+Shift+Z">Redo</button>
           <button onClick={() => selectedId && removeItem(selectedId)} disabled={!selectedItem} aria-label="Delete selected item">Delete</button>
+          <button onClick={() => void exportArchive()} disabled={!isReady} aria-label="Export ZIP archive">Export ZIP</button>
+          <button onClick={() => archiveInput.current?.click()} disabled={!isReady} aria-label="Restore from ZIP archive">Restore ZIP</button>
+          <input ref={archiveInput} type="file" accept="application/zip,.zip" hidden aria-label="Choose ZIP archive" onChange={(event) => { const file = event.target.files?.[0]; if (file) void restoreArchive(file); event.target.value = ''; }} />
+          <button onClick={() => void exportPng()} disabled={!isReady || items.length === 0} aria-label="Export this board as PNG">Export PNG</button>
           <button onClick={() => void exportBackup()} disabled={!isReady} aria-label="Export JSON backup">Export JSON</button>
-          <button onClick={() => restoreInput.current?.click()} disabled={!isReady} aria-label="Restore from JSON backup">Restore</button>
+          <button onClick={() => restoreInput.current?.click()} disabled={!isReady} aria-label="Restore from JSON backup">Restore JSON</button>
           <input ref={restoreInput} type="file" accept="application/json,.json" hidden aria-label="Choose JSON backup" onChange={(event) => { const file = event.target.files?.[0]; if (file) void restoreBackup(file); event.target.value = ''; }} />
           <button onClick={() => zoomBy(0.8)} aria-label="Zoom out">−</button>
           <button onClick={() => zoomBy(1.25)} aria-label="Zoom in">+</button>
