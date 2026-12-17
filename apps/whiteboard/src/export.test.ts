@@ -20,4 +20,11 @@ describe('whiteboard export', () => {
     expect(svg).not.toContain('foreignObject');
     expect(svg).toContain('<rect');
   });
+
+  it('exports ellipse shapes as centred SVG ellipses', () => {
+    const ellipse: BoardItem = { ...note, id: 'e', type: 'shape', x: 100, y: 50, w: 200, h: 100, content: { color: '#c9d8f2', shape: 'ellipse' } };
+    const svg = boardToSvg([ellipse]);
+    expect(svg).toContain('<ellipse cx="200" cy="100" rx="100" ry="50"');
+    expect(svg).not.toContain('<rect x="100"');
+  });
 });

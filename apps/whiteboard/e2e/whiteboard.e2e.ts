@@ -120,6 +120,20 @@ test.describe('whiteboard browser smoke tests', () => {
     }
   });
 
+  test('creates an ellipse shape that persists and exports as an ellipse', async ({ page }) => {
+    await page.getByRole('button', { name: 'Ellipse' }).click();
+    await page.locator('canvas').click({ position: { x: 300, y: 200 } });
+    await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('visuality.whiteboard.v1') ?? '{"items":[]}').items.map((item: { type: string; content: { shape?: string } }) => `${item.type}:${item.content.shape}`))).toEqual(['shape:ellipse']);
+
+    await page.getByText('Export', { exact: true }).click();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'SVG', exact: true }).click();
+    const stream = await (await downloadPromise).createReadStream();
+    let svg = '';
+    if (stream) for await (const chunk of stream) svg += String(chunk);
+    expect(svg).toContain('<ellipse ');
+  });
+
   test('restores a board from its exported JSON file', async ({ page }, testInfo) => {
     await page.getByRole('button', { name: 'Note (N)' }).click();
     await page.locator('canvas').click({ position: { x: 240, y: 150 } });

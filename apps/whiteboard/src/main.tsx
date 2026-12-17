@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Arrow, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
+import { Arrow, Ellipse, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
@@ -14,7 +14,7 @@ import { boardToSvg, drawBoardToCanvas } from './export';
 import type { SharedTimer, SharedVote } from './facilitation';
 import './style.css';
 
-type Tool = 'select' | 'note' | 'shape' | 'frame' | 'connector' | 'draw';
+type Tool = 'select' | 'note' | 'shape' | 'ellipse' | 'frame' | 'connector' | 'draw';
 const STORAGE_KEY = 'visuality.whiteboard.v1';
 const colors = ['#ffe7a3', '#d9f0e5', '#e4e2ff', '#fce0e4'];
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -219,6 +219,7 @@ function App() {
     const stage = stageRef.current!; const x = (point.x - stage.x()) / stage.scaleX(); const y = (point.y - stage.y()) / stage.scaleY();
     if (tool === 'note') addItem('note', x, y);
     else if (tool === 'shape') addItem('shape', x, y);
+    else if (tool === 'ellipse') addItem('shape', x, y, { shape: 'ellipse' });
     else if (tool === 'frame') addItem('frame', x, y);
     else if (tool === 'connector') { if (!dragStart.current) { dragStart.current = [x, y]; setNotice('Choose a destination for the connector'); } else { const start = dragStart.current; addItem('connector', start[0], start[1], { points: [0, 0, x - start[0], y - start[1]], color: '#617e6b' }); dragStart.current = null; setNotice('Saved on this device'); } }
     else setSelected(null);
@@ -252,7 +253,7 @@ function App() {
   return <main className={dark ? 'app dark' : 'app'}>
     <header className="toolbar">
       <div className="brand"><span className="brand-mark">✳</span><div><strong>Whiteboard</strong><small>{notice}</small></div></div>
-      <div className="tools" role="toolbar" aria-label="Board tools">{([['select','↖','Select (V)'],['note','▤','Note (N)'],['shape','▱','Shape'],['draw','⌁','Draw (D)'],['connector','↗','Connector'],['frame','▣','Frame']] as const).map(([key, icon, label]) => <button key={key} className={tool === key ? 'tool active' : 'tool'} onClick={() => setTool(key)} title={label} aria-label={label} aria-pressed={tool === key}>{icon}</button>)}</div>
+      <div className="tools" role="toolbar" aria-label="Board tools">{([['select','↖','Select (V)'],['note','▤','Note (N)'],['shape','▱','Shape'],['ellipse','◯','Ellipse'],['draw','⌁','Draw (D)'],['connector','↗','Connector'],['frame','▣','Frame']] as const).map(([key, icon, label]) => <button key={key} className={tool === key ? 'tool active' : 'tool'} onClick={() => setTool(key)} title={label} aria-label={label} aria-pressed={tool === key}>{icon}</button>)}</div>
       <div className="actions">{roomId ? <><span className={`room-status ${roomStatus}`} title={roomStatus === 'offline' ? 'Edits stay local until the room server is available' : 'Room connection status'}><i />{roomStatus === 'connected' ? `${roomUsers} here` : roomStatus === 'connecting' ? 'Connecting…' : 'Offline room'}</span><button onClick={() => void copyInvite()} aria-label="Copy live room invite link">Invite</button><button onClick={leaveRoom} aria-label="Leave live room">Leave</button></> : <button className="room-start" onClick={startRoom} aria-label="Start a shareable live room">Start room</button>}<button className="facilitate-toggle" onClick={() => setFacilitatorOpen((value) => !value)} aria-expanded={facilitatorOpen}>Facilitate</button><button className="bench-button" onClick={runBenchmark} disabled={benchmarking || !!roomId} aria-label="Run one thousand object performance test" title={roomId ? 'Performance test is disabled in live rooms' : 'Run one thousand object performance test'}>{benchmarking ? 'Testing 1,000…' : '1,000 test'}</button><button onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button><button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button><span className="divider"/><button onClick={() => setDark((value) => !value)} title="Toggle light/dark" aria-label="Toggle light or dark theme">◐</button><details className="export-menu"><summary className="export">Export</summary><div><button onClick={savePng}>PNG</button><button onClick={saveSvg}>SVG</button><button onClick={saveJson}>JSON</button></div></details><button onClick={() => inputRef.current?.click()} aria-label="Restore board from JSON file">Restore</button><input ref={inputRef} type="file" accept="application/json,.json" hidden onChange={(event) => { void loadJson(event.target.files?.[0]); event.target.value = ''; }} /></div>
     </header>
     <div className="canvas">
@@ -260,7 +261,8 @@ function App() {
         <Layer>
           {items.map((item) => <React.Fragment key={item.id}>
             {item.type === 'note' && <><Rect id={item.id} name="board-item" itemId={item.id} x={item.x} y={item.y} width={item.w} height={item.h} fill={item.content.color} cornerRadius={9} stroke={selected === item.id ? '#4e6f5e' : '#deded8'} strokeWidth={selected === item.id ? 2 : 1} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} onDblClick={() => { const value = window.prompt('Edit note', item.content.text); if (value !== null) patchItem(item.id, { content: { ...item.content, text: value } }); }} /><Text id={`${item.id}-text`} name="board-item" itemId={item.id} x={item.x + 14} y={item.y + 12} width={item.w - 28} height={item.h - 24} listening={false} text={item.content.text ?? ''} fontFamily="Arial" fontSize={14} fill="#34342f" wrap="word" /></>}
-            {(item.type === 'shape' || item.type === 'frame') && <><Rect id={item.id} name="board-item" itemId={item.id} x={item.x} y={item.y} width={item.w} height={item.h} fill={item.type === 'frame' ? 'rgba(235,238,231,.35)' : item.content.color} cornerRadius={item.type === 'frame' ? 12 : 4} stroke={item.type === 'frame' ? '#839486' : selected === item.id ? '#4e6f5e' : '#d8d8d2'} dash={item.type === 'frame' ? [7, 5] : undefined} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} /><Text name="board-item" itemId={item.id} x={item.x + 12} y={item.y + 11} text={item.content.text || (item.type === 'frame' ? 'Group / prompt' : 'Shape')} listening={false} fontSize={13} fill="#45453f" onClick={() => setSelected(item.id)} /></>}
+            {item.type === 'shape' && item.content.shape === 'ellipse' && <Ellipse id={item.id} name="board-item" itemId={item.id} x={item.x + item.w / 2} y={item.y + item.h / 2} radiusX={item.w / 2} radiusY={item.h / 2} fill={item.content.color} stroke={selected === item.id ? '#4e6f5e' : '#d8d8d2'} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x() - item.w / 2, y: e.target.y() - item.h / 2 })} />}
+            {(item.type === 'frame' || (item.type === 'shape' && item.content.shape !== 'ellipse')) && <><Rect id={item.id} name="board-item" itemId={item.id} x={item.x} y={item.y} width={item.w} height={item.h} fill={item.type === 'frame' ? 'rgba(235,238,231,.35)' : item.content.color} cornerRadius={item.type === 'frame' ? 12 : 4} stroke={item.type === 'frame' ? '#839486' : selected === item.id ? '#4e6f5e' : '#d8d8d2'} dash={item.type === 'frame' ? [7, 5] : undefined} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} /><Text name="board-item" itemId={item.id} x={item.x + 12} y={item.y + 11} text={item.content.text || (item.type === 'frame' ? 'Group / prompt' : 'Shape')} listening={false} fontSize={13} fill="#45453f" onClick={() => setSelected(item.id)} /></>}
             {item.type === 'connector' && item.content.points && <Arrow name="board-item" itemId={item.id} x={item.x} y={item.y} points={item.content.points} stroke={item.content.color} fill={item.content.color} strokeWidth={3} lineCap="round" lineJoin="round" pointerLength={9} pointerWidth={9} hitStrokeWidth={15} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} />}
             {item.type === 'freehand' && item.content.points && <Line name="board-item" itemId={item.id} x={item.x} y={item.y} points={item.content.points} stroke={item.content.color} strokeWidth={3} lineCap="round" lineJoin="round" hitStrokeWidth={12} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} />}
           </React.Fragment>)}

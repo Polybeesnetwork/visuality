@@ -22,7 +22,10 @@ export function boardToSvg(items: BoardItem[]): string {
     const title = escapeXml(item.content.text ?? '');
     if (item.type === 'note') return `<g><rect x="${item.x}" y="${item.y}" width="${item.w}" height="${item.h}" rx="9" fill="${color}" stroke="#deded8"/><text x="${item.x + 14}" y="${item.y + 30}" font-family="Arial,sans-serif" font-size="14" fill="#34342f">${title.split('\n').map((line, i) => `<tspan x="${item.x + 14}" dy="${i ? 18 : 0}">${line}</tspan>`).join('')}</text></g>`;
     if (item.type === 'frame') return `<g><rect x="${item.x}" y="${item.y}" width="${item.w}" height="${item.h}" rx="12" fill="#ebeee759" stroke="#839486" stroke-dasharray="7 5"/><text x="${item.x + 12}" y="${item.y + 25}" font-family="Arial,sans-serif" font-size="13" fill="#45453f">${title}</text></g>`;
-    if (item.type === 'shape') return `<g><rect x="${item.x}" y="${item.y}" width="${item.w}" height="${item.h}" rx="4" fill="${color}" stroke="#d8d8d2"/><text x="${item.x + 12}" y="${item.y + 24}" font-family="Arial,sans-serif" font-size="13" fill="#45453f">${title || 'Shape'}</text></g>`;
+    if (item.type === 'shape') {
+      const shape = item.content.shape === 'ellipse' ? `<ellipse cx="${item.x + item.w / 2}" cy="${item.y + item.h / 2}" rx="${item.w / 2}" ry="${item.h / 2}" fill="${color}" stroke="#d8d8d2"/>` : `<rect x="${item.x}" y="${item.y}" width="${item.w}" height="${item.h}" rx="4" fill="${color}" stroke="#d8d8d2"/>`;
+      return `<g>${shape}<text x="${item.x + 12}" y="${item.y + 24}" font-family="Arial,sans-serif" font-size="13" fill="#45453f">${title || 'Shape'}</text></g>`;
+    }
     const points = item.content.points?.reduce<string[]>((all, point, index, coords) => { if (index % 2 === 0) all.push(`${item.x + point},${item.y + (coords[index + 1] ?? 0)}`); return all; }, []).join(' ') ?? '';
     if (item.type === 'connector') return `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>`;
     return `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -40,7 +43,9 @@ export function drawBoardToCanvas(items: BoardItem[], pixelRatio = 2): HTMLCanva
     ctx.save(); ctx.strokeStyle = item.content.color ?? '#e4e2ff'; ctx.fillStyle = item.content.color ?? '#e4e2ff';
     if (item.type === 'note' || item.type === 'shape' || item.type === 'frame') {
       const radius = item.type === 'frame' ? 12 : item.type === 'note' ? 9 : 4;
-      ctx.beginPath(); ctx.roundRect(item.x, item.y, item.w, item.h, radius);
+      ctx.beginPath();
+      if (item.type === 'shape' && item.content.shape === 'ellipse') ctx.ellipse(item.x + item.w / 2, item.y + item.h / 2, item.w / 2, item.h / 2, 0, 0, Math.PI * 2);
+      else ctx.roundRect(item.x, item.y, item.w, item.h, radius);
       if (item.type === 'frame') { ctx.fillStyle = '#ebeee7'; ctx.globalAlpha = .28; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = '#839486'; ctx.setLineDash([7, 5]); }
       else { ctx.fill(); ctx.strokeStyle = item.type === 'note' ? '#deded8' : '#d8d8d2'; }
       ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = item.type === 'note' || item.type === 'shape' || item.type === 'frame' ? '#34342f' : '#34342f'; ctx.font = `${item.type === 'note' ? 14 : 13}px Arial`; ctx.textBaseline = 'top';
