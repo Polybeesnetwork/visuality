@@ -97,5 +97,19 @@ Each milestone should be runnable and tested before proceeding, with a commit af
 
 **Decision needed.** Approve this design, or change the points you disagree with. I will not write product code until you approve it.
 
+### Spike results (room access, 2026-12-17, not approval)
+
+A throwaway spike ran a minimal relay with secret checks and viewer write filtering, and one client per process, so the relay was the only path between clients. It lived outside the repo and was not committed. Result: **14 of 14 checks passed, in three runs in a row.**
+- Editor-to-editor writes arrive in about 1–3 ms after the write; new clients sync in about 120–140 ms.
+- A viewer's local write exists on the viewer but never reaches editors or the relay. A control check confirms the viewer's own copy has it.
+- Viewers still receive editor writes.
+- A forged update sent on a raw socket with the viewer secret is not applied.
+- A wrong secret is refused at the upgrade (4 rejected upgrades), never syncs, and gets no room data.
+- No secret appears in any request URL. The secret travels only in the subprotocol header.
+
+**Important finding.** y-websocket also publishes every update on a `BroadcastChannel`. Providers in the same process therefore share writes without the relay. In my first run, all clients shared one process, and a viewer's write and even a refused client's data reached the others. The earlier pass rate is invalid; the result above comes from separate processes. In browsers, same-origin tabs of the same browser would exchange updates the same way. I have not tested this in a browser. So "the relay enforces viewers" holds for network clients only. A same-browser tab can still send a viewer's write to an editor tab. The design needs a client-side fix (for example, a separate channel name for viewers, or not publishing viewer updates), and that fix is untested.
+
+Limits: this spike uses its own relay, not the library's server. The production relay needs the same logic and tests. Clients were in separate Node processes, not browsers.
+
 ## Approval gate
 The plan was approved. Continue milestones in order; validate and report outstanding measured/browser acceptance criteria honestly. Do not claim performance or browser behavior as verified until actually tested.
