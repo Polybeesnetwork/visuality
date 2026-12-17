@@ -13,10 +13,11 @@ Working:
 - Move items by dragging. Select an item, then resize it with its corner handles.
 - Crop a selected image from the **Crop** panel (left, top, right, bottom, in percent). Reset restores the full image.
 - Delete the selected item with Delete or Backspace.
+- Keyboard: click the board (or Tab to it) so it has focus. Tab and Shift+Tab move the selection between items and pan to bring the selected item on screen. Arrow keys nudge the selected item by 1 unit, or 10 with Shift. A run of nudges within a second is one undo step. Escape clears the selection.
 - Undo and redo with the buttons or Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, and Ctrl+Y. History holds the last 100 changes and is cleared when a save fails or the page reloads.
 - Export a JSON backup (**Export JSON**) and restore it (**Restore**). A backup embeds every image, so one file restores the whole board. Restoring replaces the current board, and an invalid file is refused without changing anything.
 - Items off screen are not drawn. Only the selected item is kept, so its handles stay available.
-- Pan by dragging empty canvas, scroll to zoom, pinch with two fingers on touch screens, or use the zoom buttons. Light and dark themes.
+- Pan by dragging empty canvas, scroll to zoom, pinch with two fingers on touch screens, or use the zoom buttons. Light and dark themes (the Dark button reports its state to assistive technology).
 - Saves are atomic: one IndexedDB transaction writes the document and its image data. If the device is full, the board rolls back and says nothing was changed.
 - If the saved board cannot be read, editing is disabled so the stored data is not overwritten.
 - The app asks the browser for persistent storage and reminds you to back up when it is not granted.
@@ -26,6 +27,8 @@ Known limits:
 - Crop changes the stored crop but not the original file.
 - New images are placed on a diagonal from the view centre, so a large import may not fit on one screen. Auto-arrange (M3) will fix the layout.
 - Thumbnails are kept in a cache of 150 entries; the cache is not sized to memory.
+
+Not yet verified: the persistent-storage prompt in a real browser, and frame rate on target hardware.
 
 Not yet built (later milestones):
 - Source URL, author, and date fields, tags, search, nested boards (M2).
@@ -39,7 +42,7 @@ The document is `{ schemaVersion: 1, items: [...] }` and is validated on every l
 ## Tests
 
 - `npm run test` runs the unit tests for the model, crop validation, image sizing, storage errors, and backup encoding.
-- `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, and pinch-zoom.
+- `npm run test:e2e -- --project=moodboard` runs the browser tests for adding, persisting, rejecting, dragging, resizing, cropping, undo/redo, JSON backup and restore, pinch-zoom, keyboard moving and selection, and the theme toggle.
 - The storage-full test makes the next IndexedDB write fail with `QuotaExceededError`, then checks the message, the unchanged board, and the board after reload.
 - The large-board tests add 200 synthetic 4000 × 3000 JPEGs (drawn in the page, nothing committed). They check that only visible items are drawn, that originals load only when zoomed in and are released on reset, and they report frame times while panning.
 

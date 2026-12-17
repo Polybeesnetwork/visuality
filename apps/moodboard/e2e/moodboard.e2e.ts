@@ -349,7 +349,7 @@ test.describe('moodboard storage full', () => {
     // Make the next write fail the way a full disk does.
     await page.evaluate(() => {
       const original = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function quotaPut(this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+      IDBObjectStore.prototype.put = function quotaPut(this: IDBObjectStore) {
         IDBObjectStore.prototype.put = original;
         throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
       };
@@ -362,5 +362,91 @@ test.describe('moodboard storage full', () => {
     await page.reload();
     await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
     await expect.poll(() => readFirstItem(page)).toEqual(before);
+  });
+});
+
+test.describe('moodboard keyboard moving', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+  });
+
+  test('arrow keys move the selected note, Shift for larger steps, and a run undoes as one step', async ({ page }) => {
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect.poll(() => readFirstItem(page)).not.toBeNull();
+    const before = (await readFirstItem(page))!;
+
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(async () => (await readFirstItem(page))!.x).toBe(before.x + 2);
+    expect((await readFirstItem(page))!.y).toBe(before.y + 1);
+
+    await page.keyboard.press('Shift+ArrowLeft');
+    await expect.poll(async () => (await readFirstItem(page))!.x).toBe(before.x - 8);
+
+    // The run of nudges above is one undo step: undo returns to the position before the first nudge.
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await readFirstItem(page))!.x).toBe(before.x);
+    expect((await readFirstItem(page))!.y).toBe(before.y);
+  });
+
+  test('Tab on the board cycles through items and pans to bring one into view', async ({ page }) => {
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect.poll(() => readFirstItem(page)).not.toBeNull();
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('status')).toContainText('2 items · saved on this device');
+
+    const board = page.locator('.board');
+    await board.focus();
+    await page.keyboard.press('Tab');
+    const first = await board.getAttribute('data-selected');
+    await page.keyboard.press('Tab');
+    const second = await board.getAttribute('data-selected');
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+    await page.keyboard.press('Tab');
+    await expect(board).toHaveAttribute('data-selected', first!);
+    await page.keyboard.press('Shift+Tab');
+    await expect(board).toHaveAttribute('data-selected', second!);
+
+    // Move the first note far to the right, off screen. Shift+ArrowRight x100 is 1000 units; a run is one undo step.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Tab');
+    await expect(board).toHaveAttribute('data-selected', first!);
+    for (let i = 0; i < 100; i += 1) await page.keyboard.press('Shift+ArrowRight');
+    await expect.poll(async () => (await readFirstItem(page))!.x).toBeGreaterThan(1000);
+    const moved = (await readFirstItem(page))!;
+    await page.getByRole('button', { name: 'Reset view' }).click();
+    await expect(board).toHaveAttribute('data-view', '0,0');
+
+    // Tab to it from the board: the view pans so the note's centre is on screen again.
+    await page.keyboard.press('Escape');
+    await board.focus();
+    await page.keyboard.press('Tab');
+    await expect(board).toHaveAttribute('data-selected', first!);
+    await expect(board).not.toHaveAttribute('data-view', '0,0');
+    const [panX, panY] = (await board.getAttribute('data-view'))!.split(',').map(Number);
+    const box = (await board.boundingBox())!;
+    const centreX = panX + (moved.x + moved.w / 2);
+    const centreY = panY + (moved.y + moved.h / 2);
+    expect(centreX).toBeGreaterThan(0);
+    expect(centreX).toBeLessThan(box.width);
+    expect(centreY).toBeGreaterThan(0);
+    expect(centreY).toBeLessThan(box.height);
+  });
+});
+
+test.describe('moodboard theme', () => {
+  test('switches between light and dark and reports the choice to assistive technology', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+    const dark = page.getByRole('button', { name: 'Dark theme' });
+    await dark.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(dark).toHaveAttribute('aria-pressed', 'true');
+    await dark.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(dark).toHaveAttribute('aria-pressed', 'false');
   });
 });

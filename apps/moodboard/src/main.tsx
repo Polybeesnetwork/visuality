@@ -4,9 +4,11 @@ import { Group, Image as KonvaImage, Layer, Rect, Stage, Text, Transformer } fro
 import type Konva from 'konva';
 import { ACCEPTED_IMAGE_TYPES, prepareImage, isAcceptedImage } from './images';
 import { useOriginal, useThumbnail } from './media';
-import { selectOriginals, visibleItems } from './viewport';
+import { boardRect, overlaps, selectOriginals, visibleItems } from './viewport';
 
 const HISTORY_LIMIT = 100;
+const NUDGE_GROUP_MS = 1000;
+const ARROW_STEPS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 function download(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
@@ -102,6 +104,7 @@ export function App() {
   const undoStack = useRef<MoodDoc[]>([]);
   const redoStack = useRef<MoodDoc[]>([]);
   const restoreInput = useRef<HTMLInputElement>(null);
+  const nudgeRun = useRef<{ id: string; time: number } | null>(null);
 
   const docRef = useRef(doc);
   const committedRef = useRef(doc);
@@ -256,6 +259,7 @@ export function App() {
   };
 
   const patchItem = (id: string, patch: Partial<MoodItem>) => {
+    nudgeRun.current = null;
     const now = new Date().toISOString();
     persist({ schemaVersion: 1, items: docRef.current.items.map((item) => (item.id === id ? { ...item, ...patch, updatedAt: now } : item)) });
   };
@@ -268,7 +272,31 @@ export function App() {
     persist({ schemaVersion: 1, items: docRef.current.items.filter((candidate) => candidate.id !== id) });
   };
 
+  /** Arrow keys move the selected item. A run of nudges on one item within a second is one undo step. */
+  const nudge = (item: MoodItem, dx: number, dy: number) => {
+    const now = Date.now();
+    const continuing = nudgeRun.current?.id === item.id && now - nudgeRun.current.time < NUDGE_GROUP_MS;
+    nudgeRun.current = { id: item.id, time: now };
+    const stamp = new Date().toISOString();
+    persist({ schemaVersion: 1, items: docRef.current.items.map((candidate) => (candidate.id === item.id ? { ...candidate, x: candidate.x + dx, y: candidate.y + dy, updatedAt: stamp } : candidate)) }, {}, [], !continuing);
+  };
+
+  /** Selects the next or previous item in stacking order and pans the view so it is on screen. */
+  const cycleSelection = (direction: 1 | -1) => {
+    const ordered = [...docRef.current.items].sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+    if (ordered.length === 0) return;
+    const current = ordered.findIndex((item) => item.id === selectedId);
+    const next = ordered[(current + direction + ordered.length) % ordered.length];
+    setSelectedId(next.id);
+    const rect = boardRect(viewportRef.current, size, 0);
+    if (!overlaps(next, rect)) {
+      const scale = viewportRef.current.scale;
+      setViewport({ x: size.w / 2 - (next.x + next.w / 2) * scale, y: size.h / 2 - (next.y + next.h / 2) * scale, scale });
+    }
+  };
+
   const undo = () => {
+    nudgeRun.current = null;
     const previous = undoStack.current.pop();
     if (!previous) return;
     redoStack.current.push(docRef.current);
@@ -278,6 +306,7 @@ export function App() {
   };
 
   const redo = () => {
+    nudgeRun.current = null;
     const next = redoStack.current.pop();
     if (!next) return;
     undoStack.current.push(docRef.current);
@@ -377,6 +406,17 @@ export function App() {
         addNote();
       } else if (event.key === 'Escape') {
         setSelectedId(null);
+      } else if (ARROW_STEPS[event.key] && selectedId) {
+        const item = docRef.current.items.find((candidate) => candidate.id === selectedId);
+        if (!item) return;
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        const [dx, dy] = ARROW_STEPS[event.key];
+        nudge(item, dx * step, dy * step);
+      } else if (event.key === 'Tab' && target === boardRef.current && docRef.current.items.length > 0) {
+        // Focus is on the board: Tab moves between items instead of leaving the board, so the toolbar is still reachable with Shift+Tab from the header.
+        event.preventDefault();
+        cycleSelection(event.shiftKey ? -1 : 1);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -431,7 +471,7 @@ export function App() {
         <p className="status" role="status" aria-live="polite">{status}{persistent === false ? ' · Browser may clear this data under storage pressure: export a ZIP backup' : ''}</p>
         {notice && <p className="notice" role="alert">{notice}</p>}
       </header>
-      <div className="board" ref={boardRef} data-zoom={viewport.scale.toFixed(2)} data-drawn-items={drawn.length} data-total-items={items.length} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+      <div className="board" ref={boardRef} tabIndex={0} role="region" aria-label="Board. Arrow keys move the selected item; Tab moves between items." data-selected={selectedId ?? ''} data-view={`${Math.round(viewport.x)},${Math.round(viewport.y)}`} data-zoom={viewport.scale.toFixed(2)} data-drawn-items={drawn.length} data-total-items={items.length} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
         <Stage
           ref={stageRef}
           width={size.w}
