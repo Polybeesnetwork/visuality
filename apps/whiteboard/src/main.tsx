@@ -76,6 +76,22 @@ function App() {
   }, [doc.items, viewport, size, benchmarking]);
 
   useEffect(() => { const resize = () => setSize({ width: window.innerWidth, height: window.innerHeight }); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize); }, []);
+  useEffect(() => {
+    const onPopState = () => {
+      const nextRoom = new URLSearchParams(window.location.search).get('room');
+      setRoomId(nextRoom);
+      setSelected(null);
+      const key = nextRoom ? `${STORAGE_KEY}.room.${nextRoom}` : STORAGE_KEY;
+      try {
+        const raw = localStorage.getItem(key);
+        setDoc(raw ? validateBoard(JSON.parse(raw)) : emptyDoc());
+      } catch {
+        setDoc(emptyDoc());
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   useEffect(() => { if (benchmarking) return; const key = roomId ? `${STORAGE_KEY}.room.${roomId}` : STORAGE_KEY; try { localStorage.setItem(key, JSON.stringify(doc)); setNotice(roomId ? 'Room saved on this device' : 'Saved on this device'); } catch { setNotice('Could not save: device storage is full'); } }, [doc, benchmarking, roomId]);
   useEffect(() => { setViewport((current) => ({ ...current, scale: zoom })); }, [zoom]);
   useEffect(() => { if (!timerState?.running) return; const interval = window.setInterval(() => { const now = Date.now(); setTimerNow(now); if (remainingSeconds(timerState, now) === 0) { const ended: SharedTimer = { durationSeconds: 0, endsAt: null, running: false }; setTimerState(ended); const sharedTimer = parseSharedTimer(facilitationRef.current?.state.get('timer')); if (sharedTimer && remainingSeconds(sharedTimer, now) === 0) facilitationRef.current?.state.set('timer', ended); } }, 250); return () => window.clearInterval(interval); }, [timerState]);
