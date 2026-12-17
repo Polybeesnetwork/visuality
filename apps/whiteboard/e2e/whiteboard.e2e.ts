@@ -51,4 +51,40 @@ test.describe('whiteboard browser smoke tests', () => {
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe('whiteboard.svg');
   });
+
+  test('converges notes made offline in two browser contexts after reconnect', async ({ page, browser }) => {
+    await page.getByRole('button', { name: 'Start a shareable live room' }).click();
+    await expect(page.locator('.room-status')).toContainText('here', { timeout: 15_000 });
+    const roomUrl = new URL(page.url());
+    roomUrl.searchParams.delete('seed');
+    const roomId = roomUrl.searchParams.get('room');
+    if (!roomId) throw new Error('Room URL did not contain a room code');
+
+    const guestContext = await browser.newContext();
+    try {
+      const guest = await guestContext.newPage();
+      await guest.goto(roomUrl.toString());
+      await expect(guest.locator('.room-status')).toContainText('here', { timeout: 15_000 });
+      await expect(page.locator('.room-status')).toContainText('2 here', { timeout: 15_000 });
+
+      await page.context().setOffline(true);
+      await guestContext.setOffline(true);
+      await page.getByRole('button', { name: 'Note (N)' }).click();
+      await page.locator('canvas').click({ position: { x: 240, y: 150 } });
+      await guest.getByRole('button', { name: 'Note (N)' }).click();
+      await guest.locator('canvas').click({ position: { x: 520, y: 210 } });
+
+      const roomKey = `visuality.whiteboard.v1.room.${roomId}`;
+      await expect.poll(async () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{"items":[]}').items.length, roomKey)).toBe(1);
+      await expect.poll(async () => guest.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{"items":[]}').items.length, roomKey)).toBe(1);
+
+      await page.context().setOffline(false);
+      await guestContext.setOffline(false);
+      await expect(page.locator('.room-status')).toContainText('2 here', { timeout: 20_000 });
+      await expect.poll(async () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{"items":[]}').items.length, roomKey), { timeout: 20_000 }).toBe(2);
+      await expect.poll(async () => guest.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{"items":[]}').items.length, roomKey), { timeout: 20_000 }).toBe(2);
+    } finally {
+      await guestContext.close();
+    }
+  });
 });
