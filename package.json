@@ -1,0 +1,30 @@
+{
+  "name": "visuality",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:whiteboard": "vite --host 0.0.0.0 --config apps/whiteboard/vite.config.ts",
+    "dev:sync": "HOST=0.0.0.0 PORT=1234 y-websocket-server",
+    "build:whiteboard": "vite build --config apps/whiteboard/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "konva": "^10.14.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-konva": "^19.3.2",
+    "y-indexeddb": "^9.0.12",
+    "y-websocket": "^3.1.0",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "@y/websocket-server": "0.1.0",
+    "typescript": "^5.9.0",
+    "vite": "^6.4.0",
+    "vitest": "^5.1.2"
+  }
+}

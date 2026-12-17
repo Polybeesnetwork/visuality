@@ -1,0 +1,202 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Arrow, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
+import type Konva from 'konva';
+import * as Y from 'yjs';
+import { WebsocketProvider } from 'y-websocket';
+import { IndexeddbPersistence } from 'y-indexeddb';
+import { applyItemDelta, getObjectsMap, readObjectMap, reconcileObjectMap } from './collaboration';
+import type { BoardObjectsMap } from './collaboration';
+import { emptyDoc, validateBoard } from './document';
+import type { BoardDoc, BoardItem, ItemType } from './document';
+import './style.css';
+
+type Tool = 'select' | 'note' | 'shape' | 'frame' | 'connector' | 'draw';
+const STORAGE_KEY = 'visuality.whiteboard.v1';
+const colors = ['#ffe7a3', '#d9f0e5', '#e4e2ff', '#fce0e4'];
+const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function App() {
+  const stageRef = useRef<Konva.Stage>(null);
+  const transformerRef = useRef<Konva.Transformer>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [size, setSize] = useState({ width: window.innerWidth, height: window.innerHeight });
+  const [roomId, setRoomId] = useState(() => new URLSearchParams(window.location.search).get('room'));
+  const [roomStatus, setRoomStatus] = useState<'local' | 'connecting' | 'connected' | 'offline'>('local');
+  const [roomUsers, setRoomUsers] = useState(1);
+  const [remoteCursors, setRemoteCursors] = useState<Array<{ id: number; x: number; y: number; name: string; color: string }>>([]);
+  const cursorPublisher = useRef<((point: { x: number; y: number } | null) => void) | null>(null);
+  const lastCursorAt = useRef(0);
+  const collabRef = useRef<{ map: BoardObjectsMap; origin: object; undoManager: Y.UndoManager } | null>(null);
+  const [doc, setDoc] = useState<BoardDoc>(() => { try { const room = new URLSearchParams(window.location.search).get('room'); const key = room ? `${STORAGE_KEY}.room.${room}` : STORAGE_KEY; const raw = localStorage.getItem(key); const parsed = raw && JSON.parse(raw); return parsed ? validateBoard(parsed) : emptyDoc(); } catch { return emptyDoc(); } });
+  const [selected, setSelected] = useState<string | null>(null);
+  const [tool, setTool] = useState<Tool>('select');
+  const [dark, setDark] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [viewport, setViewport] = useState({ x: 0, y: 0, scale: 1 });
+  const [notice, setNotice] = useState('Saved on this device');
+  const [benchmark, setBenchmark] = useState<{ fps: number; missed: number } | null>(null);
+  const [benchmarking, setBenchmarking] = useState(false);
+  const [undoStack, setUndoStack] = useState<BoardItem[][]>([]);
+  const [redoStack, setRedoStack] = useState<BoardItem[][]>([]);
+  const itemsRef = useRef(doc.items);
+  itemsRef.current = doc.items;
+  const drawing = useRef(false);
+  const dragStart = useRef<number[] | null>(null);
+  const pinchDistance = useRef(0);
+  const [draftPoints, setDraftPoints] = useState<number[]>([]);
+  const selectedItem = doc.items.find((item) => item.id === selected);
+  const canUndo = collabRef.current ? collabRef.current.undoManager.undoStack.length > 0 : undoStack.length > 0;
+  const canRedo = collabRef.current ? collabRef.current.undoManager.redoStack.length > 0 : redoStack.length > 0;
+  const items = useMemo(() => {
+    const scale = viewport.scale || 1; const left = -viewport.x / scale - 260; const top = -viewport.y / scale - 260;
+    const right = (size.width - viewport.x) / scale + 260; const bottom = (size.height - 66 - viewport.y) / scale + 260;
+    return (benchmarking ? doc.items : doc.items.filter((item) => item.x + Math.max(item.w, 1) >= left && item.x <= right && item.y + Math.max(item.h, 1) >= top && item.y <= bottom)).sort((a, b) => a.z - b.z);
+  }, [doc.items, viewport, size, benchmarking]);
+
+  useEffect(() => { const resize = () => setSize({ width: window.innerWidth, height: window.innerHeight }); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize); }, []);
+  useEffect(() => { if (benchmarking) return; const key = roomId ? `${STORAGE_KEY}.room.${roomId}` : STORAGE_KEY; try { localStorage.setItem(key, JSON.stringify(doc)); setNotice(roomId ? 'Room saved on this device' : 'Saved on this device'); } catch { setNotice('Could not save: device storage is full'); } }, [doc, benchmarking, roomId]);
+  useEffect(() => { setViewport((current) => ({ ...current, scale: zoom })); }, [zoom]);
+  useEffect(() => { const node = selected ? stageRef.current?.findOne(`#${selected}`) : null; if (node && transformerRef.current) { transformerRef.current.nodes([node]); transformerRef.current.getLayer()?.batchDraw(); } else if (transformerRef.current) transformerRef.current.nodes([]); }, [selected, doc.items]);
+  useEffect(() => {
+    if (!roomId) { collabRef.current = null; cursorPublisher.current = null; setRoomStatus('local'); setRoomUsers(1); setRemoteCursors([]); return; }
+    if (!/^[a-zA-Z0-9-]{1,128}$/.test(roomId)) { setRoomStatus('offline'); setNotice('Invalid room code'); return; }
+    setRoomStatus('connecting');
+    const ydoc = new Y.Doc(); const map = getObjectsMap(ydoc); const origin = { client: ydoc.clientID }; const seedOrigin = { seed: true }; const undoManager = new Y.UndoManager(map, { trackedOrigins: new Set([origin]) });
+    const observer = () => { try { setDoc({ schemaVersion: 1, items: validateBoard({ schemaVersion: 1, items: readObjectMap(map) }).items }); } catch { setNotice('Ignored invalid room update'); } };
+    map.observe(observer);
+    const persistence = new IndexeddbPersistence(`visuality-whiteboard-${roomId}`, ydoc);
+    collabRef.current = { map, origin, undoManager };
+    let provider: WebsocketProvider | null = null; let cancelled = false;
+    void persistence.whenSynced.then(() => {
+      if (cancelled) return;
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('seed') === '1' && map.size === 0) reconcileObjectMap(map, itemsRef.current, seedOrigin);
+      const configured = (import.meta as ImportMeta & { env?: { VITE_COLLAB_WS_URL?: string } }).env?.VITE_COLLAB_WS_URL;
+      const endpoint = configured || `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/collaboration`;
+      provider = new WebsocketProvider(endpoint, roomId, ydoc);
+      const activeProvider = provider;
+      provider.awareness.setLocalStateField('user', { name: `Guest ${String(ydoc.clientID).slice(-3)}`, color: ['#618a70', '#7772b8', '#c37d57', '#5582a0'][ydoc.clientID % 4] });
+      provider.on('status', ({ status }) => { if (!cancelled) setRoomStatus(status === 'connected' ? 'connected' : status === 'connecting' ? 'connecting' : 'offline'); });
+      provider.on('sync', (synced) => { if (!synced || cancelled) return; setRoomStatus('connected'); if (params.get('seed') === '1') { if (map.size === 0) reconcileObjectMap(map, itemsRef.current, seedOrigin); const url = new URL(window.location.href); url.searchParams.delete('seed'); history.replaceState({}, '', url); } });
+      cursorPublisher.current = (point) => activeProvider.awareness.setLocalStateField('cursor', point);
+      const updateUsers = () => { if (cancelled) return; const states = [...activeProvider.awareness.getStates().entries()]; setRoomUsers(states.length); setRemoteCursors(states.filter(([clientId, state]) => clientId !== ydoc.clientID && typeof state.cursor === 'object' && state.cursor !== null).map(([id, state]) => { const cursor = state.cursor as { x?: unknown; y?: unknown }; const user = (state.user ?? {}) as { name?: unknown; color?: unknown }; return { id, x: Number(cursor.x) || 0, y: Number(cursor.y) || 0, name: typeof user.name === 'string' ? user.name : 'Guest', color: typeof user.color === 'string' ? user.color : '#617e6b' }; })); };
+      activeProvider.awareness.on('change', updateUsers); updateUsers();
+    }).catch(() => { if (!cancelled) { setRoomStatus('offline'); setNotice('Room storage unavailable; staying local'); } });
+    return () => { cancelled = true; map.unobserve(observer); provider?.destroy(); undoManager.destroy(); cursorPublisher.current = null; void persistence.destroy(); ydoc.destroy(); if (collabRef.current?.map === map) collabRef.current = null; };
+  }, [roomId]);
+
+  const mutate = (update: (items: BoardItem[]) => BoardItem[]) => {
+    const nextItems = update(doc.items);
+    setUndoStack((stack) => [...stack.slice(-49), doc.items]);
+    setRedoStack([]);
+    if (collabRef.current) applyItemDelta(collabRef.current.map, doc.items, nextItems, collabRef.current.origin);
+    setDoc((current) => ({ ...current, items: nextItems }));
+  };
+  const addItem = (type: ItemType, x: number, y: number, extra: Partial<BoardItem['content']> = {}) => {
+    const now = new Date().toISOString(); const item: BoardItem = { id: makeId(), type, x, y, w: type === 'frame' ? 360 : 180, h: type === 'frame' ? 240 : 92, z: Date.now(), content: { text: type === 'note' ? 'Write an idea…' : type === 'frame' ? 'Group / prompt' : '', color: colors[doc.items.length % colors.length], shape: 'rect', ...extra }, createdAt: now, updatedAt: now };
+    mutate((current) => [...current, item]); setSelected(item.id);
+  };
+  const patchItem = (id: string, patch: Partial<BoardItem>) => mutate((current) => current.map((item) => item.id === id ? { ...item, ...patch, updatedAt: new Date().toISOString() } : item));
+  const undo = () => { if (collabRef.current) { collabRef.current.undoManager.undo(); return; } if (!undoStack.length) return; const prior = undoStack[undoStack.length - 1]; setRedoStack((stack) => [...stack, doc.items]); setUndoStack((stack) => stack.slice(0, -1)); setDoc({ schemaVersion: 1, items: prior }); };
+  const redo = () => { if (collabRef.current) { collabRef.current.undoManager.redo(); return; } if (!redoStack.length) return; const next = redoStack[redoStack.length - 1]; setUndoStack((stack) => [...stack, doc.items]); setRedoStack((stack) => stack.slice(0, -1)); setDoc({ schemaVersion: 1, items: next }); };
+  const removeSelected = () => { if (selected) { mutate((current) => current.filter((item) => item.id !== selected)); setSelected(null); } };
+  const startRoom = () => { const id = makeId().replaceAll('-', ''); const url = new URL(window.location.href); url.searchParams.set('room', id); url.searchParams.set('seed', '1'); window.history.pushState({}, '', url); setRoomId(id); setNotice('Starting a live room…'); };
+  const copyInvite = async () => { const url = new URL(window.location.href); url.searchParams.delete('seed'); try { await navigator.clipboard.writeText(url.toString()); setNotice('Invite link copied'); } catch { window.prompt('Copy this room invite link', url.toString()); } };
+  const leaveRoom = () => { const url = new URL(window.location.href); url.searchParams.delete('room'); url.searchParams.delete('seed'); window.history.pushState({}, '', url); setRoomId(null); setSelected(null); try { const raw = localStorage.getItem(STORAGE_KEY); setDoc(raw ? validateBoard(JSON.parse(raw)) : emptyDoc()); } catch { setDoc(emptyDoc()); } };
+  const saveJson = () => { const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'whiteboard.json'; link.click(); URL.revokeObjectURL(link.href); };
+  const loadJson = async (file?: File) => { if (!file) return; try { const parsed: unknown = JSON.parse(await file.text()); const restored = validateBoard(parsed); setUndoStack((stack) => [...stack.slice(-49), doc.items]); setRedoStack([]); if (collabRef.current) reconcileObjectMap(collabRef.current.map, restored.items, collabRef.current.origin); setDoc(restored); setNotice(`Restored ${restored.items.length} items`); } catch { setNotice('That JSON file is invalid or unsupported'); } };
+  const runBenchmark = () => {
+    if (benchmarking || roomId) return;
+    const original = doc.items;
+    const originalPosition = stageRef.current?.position() ?? { x: 0, y: 0 };
+    const now = new Date().toISOString();
+    const samples: number[] = [];
+    const testItems: BoardItem[] = Array.from({ length: 1000 }, (_, i) => ({ id: `bench-${i}`, type: 'note', x: (i % 40) * 205, y: Math.floor(i / 40) * 112, w: 178, h: 86, z: i, content: { text: `Benchmark ${i + 1}`, color: colors[i % colors.length] }, createdAt: now, updatedAt: now }));
+    setSelected(null); setDoc({ schemaVersion: 1, items: testItems }); setBenchmark(null); setBenchmarking(true);
+    let start = 0; let previous = 0;
+    const tick = (time: number) => {
+      if (!start) { start = time; previous = time; }
+      else { samples.push(time - previous); previous = time; }
+      const stage = stageRef.current;
+      if (stage) { const elapsed = time - start; stage.position({ x: -((elapsed / 8) % 1) * 1100, y: Math.sin(elapsed / 900) * 100 }); stage.batchDraw(); }
+      if (time - start < 8000) requestAnimationFrame(tick);
+      else {
+        const average = samples.reduce((sum, value) => sum + value, 0) / Math.max(1, samples.length);
+        const fps = Math.round(1000 / average);
+        const missed = Math.round(samples.filter((sample) => sample > 20).length / Math.max(1, samples.length) * 100);
+        setBenchmark({ fps, missed }); setDoc({ schemaVersion: 1, items: original }); setBenchmarking(false);
+        if (stageRef.current) stageRef.current.position(originalPosition);
+      }
+    };
+    requestAnimationFrame(tick);
+    // The animation intentionally completes in eight seconds; component stays mounted during the run.
+  };
+  const localPoint = () => stageRef.current?.getPointerPosition();
+  const handleStageDown = (event: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
+    if (event.target !== stageRef.current) { const target = event.target as Konva.Node; if (target.getAttr('name')?.includes('board-item')) setSelected(target.getAttr('itemId')); return; }
+    const point = localPoint(); if (!point) return;
+    if (tool === 'draw') { const stage = stageRef.current!; drawing.current = true; setDraftPoints([(point.x - stage.x()) / stage.scaleX(), (point.y - stage.y()) / stage.scaleY()]); return; }
+    const stage = stageRef.current!; const x = (point.x - stage.x()) / stage.scaleX(); const y = (point.y - stage.y()) / stage.scaleY();
+    if (tool === 'note') addItem('note', x, y);
+    else if (tool === 'shape') addItem('shape', x, y);
+    else if (tool === 'frame') addItem('frame', x, y);
+    else if (tool === 'connector') { if (!dragStart.current) { dragStart.current = [x, y]; setNotice('Choose a destination for the connector'); } else { const start = dragStart.current; addItem('connector', start[0], start[1], { points: [0, 0, x - start[0], y - start[1]], color: '#617e6b' }); dragStart.current = null; setNotice('Saved on this device'); } }
+    else setSelected(null);
+  };
+  const handleMove = () => { const p = localPoint(); const stage = stageRef.current; if (p && stage && cursorPublisher.current && performance.now() - lastCursorAt.current > 40) { lastCursorAt.current = performance.now(); cursorPublisher.current({ x: (p.x - stage.x()) / stage.scaleX(), y: (p.y - stage.y()) / stage.scaleY() }); } if (!drawing.current || !p || !stage) return; setDraftPoints((points) => [...points, (p.x - stage.x()) / stage.scaleX(), (p.y - stage.y()) / stage.scaleY()]); };
+  const handleTouchMove = (event: Konva.KonvaEventObject<TouchEvent>) => {
+    const touches = event.evt.touches;
+    if (touches.length === 2 && stageRef.current) {
+      event.evt.preventDefault();
+      const [a, b] = [touches[0], touches[1]];
+      const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const stage = stageRef.current; const oldScale = stage.scaleX();
+      const center = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+      const rect = stage.container().getBoundingClientRect(); center.x -= rect.left; center.y -= rect.top;
+      if (pinchDistance.current > 0) {
+        const nextScale = Math.max(.25, Math.min(2.5, oldScale * distance / pinchDistance.current));
+        const anchor = { x: (center.x - stage.x()) / oldScale, y: (center.y - stage.y()) / oldScale };
+        stage.position({ x: center.x - anchor.x * nextScale, y: center.y - anchor.y * nextScale });
+        setZoom(nextScale); setViewport({ x: stage.x(), y: stage.y(), scale: nextScale });
+      }
+      pinchDistance.current = distance;
+      return;
+    }
+    pinchDistance.current = 0;
+    handleMove();
+  };
+  const handleUp = () => { if (!drawing.current) return; drawing.current = false; if (draftPoints.length > 3) { const points = draftPoints; const xs = points.filter((_, i) => i % 2 === 0); const ys = points.filter((_, i) => i % 2 === 1); const now = new Date().toISOString(); const x = Math.min(...xs), y = Math.min(...ys); const normalized = points.map((n, i) => n - (i % 2 === 0 ? x : y)); mutate((current) => [...current, { id: makeId(), type: 'freehand', x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y, z: Date.now(), content: { points: normalized, color: '#4e6f5e' }, createdAt: now, updatedAt: now }]); } setDraftPoints([]); };
+
+  useEffect(() => { const onKey = (event: KeyboardEvent) => { const target = event.target as HTMLElement; if (target.isContentEditable || ['INPUT', 'TEXTAREA'].includes(target.tagName)) return; if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo(); } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); } else if (event.key === 'Delete' || event.key === 'Backspace') removeSelected(); else if (event.key === 'Escape') { setTool('select'); setSelected(null); } else if (event.key.toLowerCase() === 'n') setTool('note'); else if (event.key.toLowerCase() === 'v') setTool('select'); else if (event.key.toLowerCase() === 'd') setTool('draw'); }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); });
+
+  return <main className={dark ? 'app dark' : 'app'}>
+    <header className="toolbar">
+      <div className="brand"><span className="brand-mark">✳</span><div><strong>Whiteboard</strong><small>{notice}</small></div></div>
+      <div className="tools" role="toolbar" aria-label="Board tools">{([['select','↖','Select (V)'],['note','▤','Note (N)'],['shape','▱','Shape'],['draw','⌁','Draw (D)'],['connector','↗','Connector'],['frame','▣','Frame']] as const).map(([key, icon, label]) => <button key={key} className={tool === key ? 'tool active' : 'tool'} onClick={() => setTool(key)} title={label} aria-label={label} aria-pressed={tool === key}>{icon}</button>)}</div>
+      <div className="actions">{roomId ? <><span className={`room-status ${roomStatus}`} title={roomStatus === 'offline' ? 'Edits stay local until the room server is available' : 'Room connection status'}><i />{roomStatus === 'connected' ? `${roomUsers} here` : roomStatus === 'connecting' ? 'Connecting…' : 'Offline room'}</span><button onClick={() => void copyInvite()} aria-label="Copy live room invite link">Invite</button><button onClick={leaveRoom} aria-label="Leave live room">Leave</button></> : <button className="room-start" onClick={startRoom} aria-label="Start a shareable live room">Start room</button>}<button className="bench-button" onClick={runBenchmark} disabled={benchmarking || !!roomId} aria-label="Run one thousand object performance test" title={roomId ? 'Performance test is disabled in live rooms' : 'Run one thousand object performance test'}>{benchmarking ? 'Testing 1,000…' : '1,000 test'}</button><button onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button><button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button><span className="divider"/><button onClick={() => setDark((value) => !value)} title="Toggle light/dark" aria-label="Toggle light or dark theme">◐</button><button onClick={saveJson} className="export">Export JSON</button><button onClick={() => inputRef.current?.click()} aria-label="Restore board from JSON file">Restore</button><input ref={inputRef} type="file" accept="application/json,.json" hidden onChange={(event) => { void loadJson(event.target.files?.[0]); event.target.value = ''; }} /></div>
+    </header>
+    <div className="canvas">
+      <Stage ref={stageRef} width={size.width} height={size.height - 66} scaleX={zoom} scaleY={zoom} draggable={tool === 'select'} onDragEnd={() => { const stage = stageRef.current; if (stage) setViewport({ x: stage.x(), y: stage.y(), scale: stage.scaleX() }); }} onMouseDown={handleStageDown} onTouchStart={handleStageDown} onMouseMove={handleMove} onTouchMove={handleTouchMove} onMouseUp={handleUp} onTouchEnd={() => { pinchDistance.current = 0; handleUp(); }} onWheel={(event) => { event.evt.preventDefault(); const stage = stageRef.current!; const oldScale = stage.scaleX(); const pointer = stage.getPointerPosition(); if (!pointer) return; const scale = Math.max(0.25, Math.min(2.5, oldScale * (event.evt.deltaY > 0 ? 0.94 : 1.06))); setZoom(scale); const point = { x: (pointer.x - stage.x()) / oldScale, y: (pointer.y - stage.y()) / oldScale }; stage.position({ x: pointer.x - point.x * scale, y: pointer.y - point.y * scale }); setViewport({ x: stage.x(), y: stage.y(), scale }); }}>
+        <Layer>
+          {items.map((item) => <React.Fragment key={item.id}>
+            {item.type === 'note' && <><Rect id={item.id} name="board-item" itemId={item.id} x={item.x} y={item.y} width={item.w} height={item.h} fill={item.content.color} cornerRadius={9} stroke={selected === item.id ? '#4e6f5e' : '#deded8'} strokeWidth={selected === item.id ? 2 : 1} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} onDblClick={() => { const value = window.prompt('Edit note', item.content.text); if (value !== null) patchItem(item.id, { content: { ...item.content, text: value } }); }} /><Text id={`${item.id}-text`} name="board-item" itemId={item.id} x={item.x + 14} y={item.y + 12} width={item.w - 28} height={item.h - 24} listening={false} text={item.content.text ?? ''} fontFamily="Arial" fontSize={14} fill="#34342f" wrap="word" /></>}
+            {(item.type === 'shape' || item.type === 'frame') && <><Rect id={item.id} name="board-item" itemId={item.id} x={item.x} y={item.y} width={item.w} height={item.h} fill={item.type === 'frame' ? 'rgba(235,238,231,.35)' : item.content.color} cornerRadius={item.type === 'frame' ? 12 : 4} stroke={item.type === 'frame' ? '#839486' : selected === item.id ? '#4e6f5e' : '#d8d8d2'} dash={item.type === 'frame' ? [7, 5] : undefined} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} /><Text name="board-item" itemId={item.id} x={item.x + 12} y={item.y + 11} text={item.content.text || (item.type === 'frame' ? 'Group / prompt' : 'Shape')} listening={false} fontSize={13} fill="#45453f" onClick={() => setSelected(item.id)} /></>}
+            {item.type === 'connector' && item.content.points && <Arrow name="board-item" itemId={item.id} x={item.x} y={item.y} points={item.content.points} stroke={item.content.color} fill={item.content.color} strokeWidth={3} lineCap="round" lineJoin="round" pointerLength={9} pointerWidth={9} hitStrokeWidth={15} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} />}
+            {item.type === 'freehand' && item.content.points && <Line name="board-item" itemId={item.id} x={item.x} y={item.y} points={item.content.points} stroke={item.content.color} strokeWidth={3} lineCap="round" lineJoin="round" hitStrokeWidth={12} draggable onDragEnd={(e) => patchItem(item.id, { x: e.target.x(), y: e.target.y() })} />}
+          </React.Fragment>)}
+          {draftPoints.length > 3 && <Line points={draftPoints} stroke="#4e6f5e" strokeWidth={3} lineCap="round" lineJoin="round" />}
+          <Transformer ref={transformerRef} rotateEnabled={false} enabledAnchors={['top-left','top-right','bottom-left','bottom-right']} boundBoxFunc={(oldBox, newBox) => newBox.width < 70 || newBox.height < 50 ? oldBox : newBox} onTransformEnd={() => { if (selectedItem) { const node = stageRef.current?.findOne(`#${selectedItem.id}`); if (node) { const w = node.width() * node.scaleX(); const h = node.height() * node.scaleY(); node.scale({ x: 1, y: 1 }); patchItem(selectedItem.id, { x: node.x(), y: node.y(), w, h }); } } }} />
+        </Layer>
+      </Stage>
+      {remoteCursors.map((cursor) => <div key={cursor.id} className="remote-cursor" style={{ left: viewport.x + cursor.x * zoom, top: viewport.y + cursor.y * zoom, color: cursor.color }}><span>↖</span><b>{cursor.name}</b></div>)}
+      <aside className="hint">{tool === 'select' ? 'Drag to pan · Select and move ideas · Scroll to zoom' : `Click canvas to add ${tool} · Esc to return to select`}</aside>
+      {benchmarking && <div className="bench-overlay">Rendering 1,000 notes — pan and zoom benchmark in progress</div>}
+      {benchmark && <div className="bench-result"><strong>Measured: {benchmark.fps} FPS</strong><span>{benchmark.missed}% of frames exceeded 20 ms · 1,000 notes</span><button aria-label="Dismiss benchmark result" onClick={() => setBenchmark(null)}>×</button></div>}
+      <div className="zoom-controls"><button aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(.25, z / 1.15))}>−</button><span>{Math.round(zoom * 100)}%</span><button aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(2.5, z * 1.15))}>+</button></div>
+      {selected && <div className="selection-actions">{selectedItem?.type === 'note' && <button onClick={() => { const value = window.prompt('Edit note', selectedItem.content.text); if (value !== null) patchItem(selectedItem.id, { content: { ...selectedItem.content, text: value } }); }}>Edit note</button>}<button className="delete-float" onClick={removeSelected} title="Delete selected item">Delete selected</button></div>}
+    </div>
+  </main>;
+}
+
+createRoot(document.getElementById('root')!).render(<App />);
