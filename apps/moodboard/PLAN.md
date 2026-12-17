@@ -1,6 +1,6 @@
 # Moodboard — plan (awaiting approval)
 
-Status: **M1 to M4 built.** M2 bumps the document to schema version 2 (boards and tags) with a migration from version 1. M3 adds reference mode; flip is stored as two booleans (`flipH`, `flipV`) rather than one `'h' | 'v'` value, so both axes can be flipped. M4 adds the ZIP archive (`archive.ts`, `fflate`), PNG export of the current board (`export.ts`), and the quota and v1 restore tests. The archive keeps originals and thumbnails as separate files and writes a `sources.csv` for reading. Import uses only the manifest. The four open decisions were proceeded with their recommended defaults (npm, own modules, raster-only, no preview server) on the user's "continue" instruction; the user may still redirect any of them. See `README.md` for what works and what remains.
+Status: **M1 to M4 built.** M2 bumps the document to schema version 2 (boards and tags) with a migration from version 1. M3 adds reference mode; flip is stored as two booleans (`flipH`, `flipV`) rather than one `'h' | 'v'` value, so both axes can be flipped. M4 adds the ZIP archive (`archive.ts`, `fflate`), PNG export of the current board (`export.ts`), and the quota and v1 restore tests. The archive keeps originals and thumbnails as separate files and writes a `sources.csv` for reading. Import uses only the manifest. The four decisions below were confirmed by the user as their defaults (npm, own modules, raster-only, no preview server). See `README.md` for what works and what remains.
 
 Source brief: `command.md`, item 2.
 
@@ -62,7 +62,7 @@ Each milestone runs, is tested, and gets its own commit.
 - A full storage quota shows a clear error and loses nothing.
 - Persistent storage is requested and the user is reminded to back up.
 
-## Decisions needed before building
+## Decisions (confirmed: keep all four defaults)
 
 1. **Monorepo layout.** The repo's root `package.json` uses npm and already hosts `apps/whiteboard`. `AGENTS.md` describes a pnpm monorepo with `packages/`. Proposal: keep npm workspaces as they are, and extract shared code (item model, export, storage helpers) into `packages/` only once moodboard actually imports it, per the "no speculative abstraction" rule. Confirm, or ask for a switch to pnpm.
 2. **Shared code now or later.** Proposal: start moodboard with its own modules, and extract the shared item model into `packages/` only when both apps need the same code.
