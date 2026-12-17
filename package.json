@@ -6,11 +6,14 @@
     "dev:whiteboard": "vite --host 0.0.0.0 --config apps/whiteboard/vite.config.ts",
     "dev:sync": "HOST=0.0.0.0 PORT=1234 y-websocket-server",
     "build:whiteboard": "vite build --config apps/whiteboard/vite.config.ts",
+    "dev:moodboard": "vite --host 0.0.0.0 --config apps/moodboard/vite.config.ts",
+    "build:moodboard": "vite build --config apps/moodboard/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "idb": "^8.0.4",
     "konva": "^10.14.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

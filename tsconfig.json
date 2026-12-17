@@ -15,5 +15,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["apps/whiteboard/src", "apps/whiteboard/vite.config.ts", "apps/whiteboard/e2e", "playwright.config.ts"]
+  "include": ["apps/whiteboard/src", "apps/whiteboard/vite.config.ts", "apps/whiteboard/e2e", "apps/moodboard/src", "apps/moodboard/vite.config.ts", "apps/moodboard/e2e", "playwright.config.ts"]
 }

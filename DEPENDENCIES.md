@@ -19,5 +19,6 @@ Direct runtime and development dependencies. Licenses checked against npm regist
 | `y-websocket` | installed by npm | MIT | Optional WebSocket room provider |
 | `y-indexeddb` | installed by npm | MIT | Local persistence of collaborative updates |
 | `@y/websocket-server` | `0.1.0` (pinned) | MIT | Optional self-hosted development relay; pinned to the Yjs 13-compatible release (newer releases depend on Yjs 14 prereleases) |
+| `idb` | `^8.0.4` | ISC | Promise wrapper over IndexedDB for the moodboard (documents and image blobs, single-transaction saves) |
 
 Evaluated but not yet added: Excalidraw / `@excalidraw/excalidraw` (MIT), Yjs (MIT), `y-websocket` (MIT), `@playwright/test` (Apache-2.0). These are not yet selected for implementation; registry metadata was checked on 2026-12-17. No server dependency selected.

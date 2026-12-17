@@ -1,6 +1,6 @@
 # Moodboard — plan (awaiting approval)
 
-Status: **plan only. No code has been written for this app.** Per `AGENTS.md`, the plan must be approved before building.
+Status: **M1 in progress.** The four open decisions were proceeded with their recommended defaults (npm, own modules, raster-only, no preview server) on the user's "continue" instruction; the user may still redirect any of them. See `README.md` for what works and what remains.
 
 Source brief: `command.md`, item 2.
 
