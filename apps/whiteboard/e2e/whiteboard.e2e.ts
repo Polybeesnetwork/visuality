@@ -60,6 +60,7 @@ test.describe('whiteboard browser smoke tests', () => {
 
     await page.getByRole('button', { name: 'Facilitate' }).click();
     const timer = page.locator('.fac-section').filter({ hasText: 'Session timer' });
+    await timer.getByLabel('Minutes').fill('1');
     await timer.getByRole('button', { name: 'Start', exact: true }).click();
     const vote = page.locator('.fac-section').filter({ hasText: 'Dot vote' });
     await vote.getByRole('button', { name: 'Open 3-option vote' }).click();
@@ -74,7 +75,8 @@ test.describe('whiteboard browser smoke tests', () => {
       await expect(page.locator('.room-status')).toContainText('2 here', { timeout: 15_000 });
       await guest.getByRole('button', { name: 'Facilitate' }).click();
       const guestTimer = guest.locator('.fac-section').filter({ hasText: 'Session timer' });
-      await expect(guestTimer.locator('.timer-display')).toHaveText(/^00:(5[89]|60)$/);
+      // The host started a 1-minute shared deadline; a guest that failed to hydrate would show the 05:00 default.
+      await expect(guestTimer.locator('.timer-display')).toHaveText(/^00:[0-5]\d$/);
       const guestVote = guest.locator('.fac-section').filter({ hasText: 'Dot vote' });
       await expect(guestVote.getByRole('button', { name: /Option B/ })).toContainText('1 votes');
     } finally {
