@@ -72,7 +72,7 @@ function App() {
   const items = useMemo(() => {
     const scale = viewport.scale || 1; const left = -viewport.x / scale - 260; const top = -viewport.y / scale - 260;
     const right = (size.width - viewport.x) / scale + 260; const bottom = (size.height - 66 - viewport.y) / scale + 260;
-    return (benchmarking ? doc.items : doc.items.filter((item) => item.x + Math.max(item.w, 1) >= left && item.x <= right && item.y + Math.max(item.h, 1) >= top && item.y <= bottom)).sort((a, b) => a.z - b.z);
+    return (benchmarking ? [...doc.items] : doc.items.filter((item) => item.x + Math.max(item.w, 1) >= left && item.x <= right && item.y + Math.max(item.h, 1) >= top && item.y <= bottom)).sort((a, b) => a.z - b.z);
   }, [doc.items, viewport, size, benchmarking]);
 
   useEffect(() => { const resize = () => setSize({ width: window.innerWidth, height: window.innerHeight }); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize); }, []);
@@ -86,15 +86,17 @@ function App() {
     if (!/^[a-zA-Z0-9-]{1,128}$/.test(roomId)) { setRoomStatus('offline'); setNotice('Invalid room code'); return; }
     setRoomStatus('connecting');
     const ydoc = new Y.Doc(); const map = getObjectsMap(ydoc); const session = ydoc.getMap<unknown>('facilitation'); const votes = ydoc.getMap<string>('votes'); const origin = { client: ydoc.clientID }; const seedOrigin = { seed: true }; const undoManager = new Y.UndoManager(map, { trackedOrigins: new Set([origin]) });
-    const observer = () => { try { setDoc({ schemaVersion: 1, items: validateBoard({ schemaVersion: 1, items: readObjectMap(map) }).items }); } catch { setNotice('Ignored invalid room update'); } };
+    const observer = () => { try { const next = validateBoard({ schemaVersion: 1, items: readObjectMap(map) }); setDoc(next); setSelected((current) => current && next.items.some((item) => item.id === current) ? current : null); } catch { setNotice('Ignored invalid room update'); } };
     map.observe(observer);
     const updateFacilitation = () => {
       const view = session.get('presenterView') as { x?: unknown; y?: unknown; scale?: unknown } | undefined;
       setPresenterView(view && typeof view.x === 'number' && Number.isFinite(view.x) && typeof view.y === 'number' && Number.isFinite(view.y) && typeof view.scale === 'number' && Number.isFinite(view.scale) ? { x: view.x, y: view.y, scale: Math.max(.25, Math.min(2.5, view.scale)) } : null);
+      const vote = parseSharedVote(session.get('vote'));
       setTimerState(parseSharedTimer(session.get('timer')));
-      setVoteState(parseSharedVote(session.get('vote')));
+      setVoteState(vote);
       setVoteValues([...votes.values()].filter((entry): entry is string => typeof entry === 'string'));
-      setLocalVote(votes.get(voterId) ?? null);
+      const local = votes.get(voterId);
+      setLocalVote(vote && typeof local === 'string' && vote.options.includes(local) ? local : null);
     };
     session.observe(updateFacilitation); votes.observe(updateFacilitation); updateFacilitation();
     facilitationRef.current = { state: session, votes };
