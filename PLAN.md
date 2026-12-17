@@ -33,10 +33,10 @@ For per-user undo, use Yjs `UndoManager` with transaction origins and tracked or
 
 ## Library choices to validate
 
-- **Canvas: Konva + React-Konva (provisional).** Its scene graph and React integration appear well matched to selectable objects, transforms, and a broad set of whiteboard primitives. **Rejected alternative: Excalidraw** for this plan because its opinionated drawing/editor model may make custom facilitation interactions and state integration less direct. Before implementation, verify current package licenses and suitability against the requested 1,000-object performance target; record the verified license in `DEPENDENCIES.md` before adding dependencies.
-- **Collaboration: Yjs with one `Y.Map` entry per object.** This directly matches the requested object-level sync and supports offline editing/reconciliation. **Rejected alternative: a custom CRDT** because implementing and validating conflict resolution for this scope would add substantial correctness risk. Confirm licenses for Yjs and the chosen provider before adoption.
-- **Transport: self-hostable WebSocket provider/server, selected after a small spike.** **Rejected alternative: a hosted-only collaboration backend** because it conflicts with self-hosting and local-first requirements. Compare the maintenance/security/licensing implications of an existing Yjs WebSocket server against a minimal project-owned server; do not select until verified.
-- **Local persistence: browser storage (IndexedDB, with an in-memory fallback).** **Rejected alternative: server-only persistence** because offline use and user ownership are baseline requirements. The exact persistence adapter will be selected after checking existing repo structure and package licenses.
+- **Canvas: Konva + React-Konva (selected for the prototype).** Its scene graph and React integration fit selectable objects, transforms, and the current primitives. **Rejected alternative: Excalidraw** because its opinionated drawing/editor model is less direct for custom facilitation state. Both are MIT according to npm registry metadata. The prototype includes a 1,000-object browser benchmark, but no target-device measurement has yet been collected, so performance suitability is still unverified.
+- **Collaboration: Yjs with one `Y.Map` entry per object (selected).** This matches object-level sync and supports offline editing/reconciliation. **Rejected alternative: a custom CRDT** because it would add substantial correctness risk. Yjs is MIT.
+- **Transport: `y-websocket` + self-hostable `@y/websocket-server` 0.1.0 (selected for the prototype).** **Rejected alternative: hosted-only collaboration** because it conflicts with self-hosting/local-first requirements. The server is in-memory and has no auth; it is not production-ready. Version 0.1.0 is pinned because newer server releases depend on Yjs 14 prereleases while this app uses Yjs 13. The provider/server licenses are MIT.
+- **Local persistence: browser `localStorage` for the base board plus `y-indexeddb` for room Yjs updates (selected).** **Rejected alternative: server-only persistence** because offline use and user ownership are baseline requirements. All are permissively licensed and listed in `DEPENDENCIES.md`.
 - **Testing: Vitest and Playwright** as required by `AGENTS.md`, subject to checking whether the repo already has these dependencies/configurations. **Rejected alternative: relying only on manual testing**, which cannot reliably validate convergence, late joins, or regressions.
 
 No dependencies will be added until their licenses are checked and recorded in `DEPENDENCIES.md`. No proprietary code, branding, icons, or copied UI layouts will be used.
@@ -62,5 +62,12 @@ Each milestone should be runnable and tested before proceeding, with a commit af
 - **Scope/repo uncertainty:** the repository currently contains only `AGENTS.md`, `README.md`, and `command.md`; there is no existing app scaffold or package configuration to extend. Confirm the intended monorepo setup in the spike.
 - **License/dependency risk:** verify package and transitive license information before adoption and list dependencies and licenses in `DEPENDENCIES.md`.
 
+## Progress
+
+- **M1 prototype:** local board tools, browser autosave, keyboard controls, JSON restore/export, touch/pan/zoom, light/dark, viewport culling and benchmark harness are implemented. FPS target is not yet certified on target hardware.
+- **M2 prototype:** share links, Yjs object map, IndexedDB updates, websocket rooms, presence/cursors, offline CRDT merge path and scoped undo are implemented. A local two-client WebSocket proxy smoke test passed; real two-browser offline/reconnect testing remains outstanding. The included server is unauthenticated and in-memory.
+- **M3 prototype:** shared deadline timer, shared voting state, private local-only drafts with explicit reveal, presenter view following, group frames and brainstorm template are implemented. Real browser facilitation tests remain outstanding.
+- **M4 prototype:** full-board PNG, SVG and JSON exports are implemented. SVG labels are escaped; PNG dimensions are bounded. Visual verification and a browser export/import round trip remain outstanding.
+
 ## Approval gate
-Please review this plan. Once approved, begin milestone 1 only: inspect repo conventions, verify licenses, and run/report the performance spike before building the full app.
+The plan was approved. Continue milestones in order; validate and report outstanding measured/browser acceptance criteria honestly. Do not claim performance or browser behavior as verified until actually tested.

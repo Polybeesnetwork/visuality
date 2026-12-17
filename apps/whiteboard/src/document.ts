@@ -21,6 +21,7 @@ export function validateBoard(value: unknown): BoardDoc {
     ids.add(item.id);
     if (typeof item.type !== 'string' || !types.has(item.type as ItemType)) throw new Error(`Item ${index + 1} has an unsupported type`);
     for (const key of ['x', 'y', 'w', 'h', 'z'] as const) if (!finite(item[key])) throw new Error(`Item ${index + 1} has invalid ${key}`);
+    if (Math.abs(item.x as number) > 1_000_000 || Math.abs(item.y as number) > 1_000_000 || Math.abs(item.z as number) > 1_000_000_000_000_000) throw new Error(`Item ${index + 1} has unsafe position or order`);
     if ((item.w as number) < 0 || (item.h as number) < 0 || (item.w as number) > 1_000_000 || (item.h as number) > 1_000_000) throw new Error(`Item ${index + 1} has unsafe dimensions`);
     if (!item.content || typeof item.content !== 'object' || Array.isArray(item.content)) throw new Error(`Item ${index + 1} has invalid content`);
     const rawContent = item.content as Record<string, unknown>;

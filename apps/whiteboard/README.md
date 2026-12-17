@@ -18,7 +18,8 @@ Choose **Start room** to seed the current board into a newly generated room and 
 - Double-click a note or select it and choose **Edit note**.
 - `N`: note; `V`: select; `D`: draw; `Delete` / `Backspace`: delete; `Ctrl/Cmd+Z`: undo; `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`: redo; `Esc`: select.
 - **1,000 test** runs an 8-second pan/render test and restores the current board. The result is device/browser/refresh-rate dependent, not a certified benchmark.
+- **Export** downloads full-board PNG, SVG, or JSON. SVG text is escaped; PNG output is capped to an 8,192 px maximum side.
 
 ## Current limitations
 
-This is still a prototype. Live rooms have no authentication or durable server persistence; presence is anonymous; remote cursors are shared but there are no named profiles. Private writing, facilitator timer/voting/follow-presenter/templates, and PNG/SVG export are not implemented. The 1,000-object target has not been certified across mid-range hardware. Automated tests cover document validation, Yjs offline merge/late-join hydration, and scoped undo behavior; real browser interactions and two-browser end-to-end reconnect remain to be tested.
+This is still a prototype. Live rooms have no authentication or durable server persistence; presence is anonymous; remote cursors are shared but there are no named profiles. The timer, dot-vote, private-write/reveal, presenter-follow, group-frame, and brainstorm-template facilitation controls are early prototypes. PNG/SVG export is implemented but has not yet been visually validated in a browser. The 1,000-object target has not been certified across mid-range hardware. Automated tests cover document validation, Yjs offline merge/late-join hydration, and scoped undo behavior; real browser interactions and two-browser end-to-end reconnect remain to be tested.
