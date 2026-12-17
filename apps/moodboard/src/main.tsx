@@ -139,6 +139,9 @@ export function App() {
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
   const boardRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const pinch = useRef<{ distance: number; scale: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -454,7 +457,7 @@ export function App() {
         <p className="status" role="status" aria-live="polite">{status}{persistent === false ? ' · Browser may clear this data under storage pressure: export a ZIP backup' : ''}</p>
         {notice && <p className="notice" role="alert">{notice}</p>}
       </header>
-      <div className="board" ref={boardRef} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+      <div className="board" ref={boardRef} data-zoom={viewport.scale.toFixed(2)} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
         <Stage
           ref={stageRef}
           width={size.w}
@@ -466,7 +469,40 @@ export function App() {
           draggable
           onDragEnd={(event) => setViewport({ x: event.target.x(), y: event.target.y(), scale: viewport.scale })}
           onMouseDown={(event) => { if (event.target === event.target.getStage()) setSelectedId(null); }}
-          onTouchStart={(event) => { if (event.target === event.target.getStage()) setSelectedId(null); }}
+          onTouchStart={(event) => {
+            if (event.target === event.target.getStage()) setSelectedId(null);
+            const touches = event.evt.touches;
+            if (touches.length === 2) {
+              // Measure the starting spread now so the first move already scales the board.
+              pinch.current = { distance: Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY), scale: viewportRef.current.scale };
+            }
+          }}
+          onTouchMove={(event) => {
+            const touches = event.evt.touches;
+            const board = boardRef.current;
+            if (touches.length !== 2 || !board) return;
+            event.evt.preventDefault();
+            // A one-finger pan that started before the second finger would otherwise keep consuming touch events.
+            stageRef.current?.stopDrag();
+            const rect = board.getBoundingClientRect();
+            const [first, second] = [touches[0], touches[1]];
+            const mid = { x: (first.clientX + second.clientX) / 2 - rect.left, y: (first.clientY + second.clientY) / 2 - rect.top };
+            const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
+            if (!pinch.current || pinch.current.distance === 0) {
+              pinch.current = { distance, scale: viewportRef.current.scale };
+              return;
+            }
+            const scale = Math.max(0.25, Math.min(2.5, pinch.current.scale * (distance / pinch.current.distance)));
+            const current = viewportRef.current;
+            // Keep the point between the two fingers fixed while the scale changes.
+            const point = { x: (mid.x - current.x) / current.scale, y: (mid.y - current.y) / current.scale };
+            const next = { x: mid.x - point.x * scale, y: mid.y - point.y * scale, scale };
+            viewportRef.current = next;
+            setViewport(next);
+          }}
+          onTouchEnd={(event) => {
+            if (event.evt.touches.length < 2) pinch.current = null;
+          }}
           onWheel={(event) => {
             event.evt.preventDefault();
             const stage = stageRef.current;

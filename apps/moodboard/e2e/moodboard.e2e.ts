@@ -153,3 +153,32 @@ test.describe('moodboard browser tests', () => {
     await expect(page.getByRole('status')).toContainText('1 item · saved on this device');
   });
 });
+
+test.describe('moodboard touch gestures', () => {
+  test.use({ hasTouch: true });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('status')).toContainText('saved on this device');
+  });
+
+test('pinch-zooms the board with two touch points', async ({ page }) => {
+  const board = page.locator('.board');
+  const box = await board.boundingBox();
+  if (!box) throw new Error('Board not visible');
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  await expect(board).toHaveAttribute('data-zoom', '1.00');
+
+  type TouchType = 'touchStart' | 'touchMove' | 'touchEnd';
+  const touch = (type: TouchType, points: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((point, id) => ({ ...point, id })) });
+  await touch('touchStart', [{ x: cx - 40, y: cy }, { x: cx + 40, y: cy }]);
+  await touch('touchMove', [{ x: cx - 60, y: cy }, { x: cx + 60, y: cy }]);
+  await touch('touchMove', [{ x: cx - 80, y: cy }, { x: cx + 80, y: cy }]);
+  await touch('touchEnd', []);
+
+  await expect.poll(async () => Number(await board.getAttribute('data-zoom'))).toBeGreaterThan(1.5);
+});
+});
