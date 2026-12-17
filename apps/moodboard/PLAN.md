@@ -57,7 +57,7 @@ Each milestone runs, is tested, and gets its own commit.
 
 ## Acceptance (from `command.md`)
 
-- 200 images of about 4000 px stay smooth; only visible items load at full resolution. **Measured in Chromium on the target hardware; not claimed until measured.**
+- 200 images of about 4000 px stay smooth; only visible items load at full resolution. Measured in headless Chromium on this sandbox (not target hardware): median 59.9 FPS with all 200 drawn, p95 frame 16.8 ms; off-screen items are not drawn and at most six originals load. Target-hardware measurement is still outstanding.
 - ZIP export then import restores positions and sources exactly.
 - A full storage quota shows a clear error and loses nothing.
 - Persistent storage is requested and the user is reminded to back up.

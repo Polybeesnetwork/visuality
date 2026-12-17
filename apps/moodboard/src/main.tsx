@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { Group, Image as KonvaImage, Layer, Rect, Stage, Text, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import { ACCEPTED_IMAGE_TYPES, prepareImage, isAcceptedImage } from './images';
+import { useOriginal, useThumbnail } from './media';
+import { selectOriginals, visibleItems } from './viewport';
 
 const HISTORY_LIMIT = 100;
 
@@ -28,39 +30,6 @@ const NOTE_COLOR = '#ffe7a3';
 
 const makeId = (): string => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 
-/** Decoded thumbnails, shared across renders so panning does not reload blobs. */
-const thumbCache = new Map<string, HTMLImageElement>();
-
-function useThumbnail(key: string | undefined): HTMLImageElement | undefined {
-  const [image, setImage] = useState<HTMLImageElement | undefined>(() => (key ? thumbCache.get(key) : undefined));
-  useEffect(() => {
-    if (!key) return undefined;
-    const cached = thumbCache.get(key);
-    if (cached) {
-      setImage(cached);
-      return undefined;
-    }
-    let cancelled = false;
-    void getBlob(key).then((blob) => {
-      if (!blob || cancelled) return;
-      const url = URL.createObjectURL(blob);
-      const element = new window.Image();
-      element.onload = () => {
-        URL.revokeObjectURL(url);
-        if (cancelled) return;
-        thumbCache.set(key, element);
-        setImage(element);
-      };
-      element.onerror = () => URL.revokeObjectURL(url);
-      element.src = url;
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [key]);
-  return image;
-}
-
 /** Konva scales a node; fold that scale back into width and height so the stored size stays true. */
 function transformPatch(node: Konva.Node): Partial<MoodItem> {
   const sx = node.scaleX();
@@ -83,8 +52,10 @@ function visibleRect(image: HTMLImageElement, crop: Crop | undefined) {
   return { x: width * crop.left, y: height * crop.top, width: width * (1 - crop.left - crop.right), height: height * (1 - crop.top - crop.bottom) };
 }
 
-function ItemNode({ item, onSelect, onChange, onEditNote }: { item: MoodItem; onSelect: () => void; onChange: (patch: Partial<MoodItem>, node?: Konva.Node) => void; onEditNote: () => void }) {
-  const image = useThumbnail(item.type === 'image' ? item.content.thumbKey : undefined);
+function ItemNode({ item, wantOriginal, onSelect, onChange, onEditNote }: { item: MoodItem; wantOriginal: boolean; onSelect: () => void; onChange: (patch: Partial<MoodItem>, node?: Konva.Node) => void; onEditNote: () => void }) {
+  const thumbnail = useThumbnail(item.type === 'image' ? item.content.thumbKey : undefined);
+  const original = useOriginal(item.type === 'image' ? item.content.originalKey : undefined, wantOriginal);
+  const image = original ?? thumbnail;
   const common = {
     id: item.id,
     name: 'mood-item',
@@ -428,6 +399,9 @@ export function App() {
   };
 
   const items = [...doc.items].sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+  const dpr = window.devicePixelRatio || 1;
+  const drawn = visibleItems(items, viewport, size, selectedId);
+  const wantedOriginals = selectOriginals(items, viewport, size, dpr);
   const selectedItem = doc.items.find((item) => item.id === selectedId);
   const isReady = loadState === 'ready';
   let body: ReactNode = null;
@@ -457,7 +431,7 @@ export function App() {
         <p className="status" role="status" aria-live="polite">{status}{persistent === false ? ' · Browser may clear this data under storage pressure: export a ZIP backup' : ''}</p>
         {notice && <p className="notice" role="alert">{notice}</p>}
       </header>
-      <div className="board" ref={boardRef} data-zoom={viewport.scale.toFixed(2)} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+      <div className="board" ref={boardRef} data-zoom={viewport.scale.toFixed(2)} data-drawn-items={drawn.length} data-total-items={items.length} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
         <Stage
           ref={stageRef}
           width={size.w}
@@ -515,10 +489,11 @@ export function App() {
           }}
         >
           <Layer>
-            {items.map((item) => (
+            {drawn.map((item) => (
               <ItemNode
                 key={item.id}
                 item={item}
+                wantOriginal={wantedOriginals.has(item.id)}
                 onSelect={() => setSelectedId(item.id)}
                 onChange={(patch) => patchItem(item.id, patch)}
                 onEditNote={() => editNote(item)}
