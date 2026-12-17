@@ -557,9 +557,9 @@ test.describe('moodboard provenance', () => {
     await crumbs.getByRole('button', { name: 'Main board' }).click();
     await expect(board).toHaveAttribute('data-total-items', '2');
 
-    // The card is the newest item on the main board, so it sits on top of the first note.
-    const card = (await readStoredItem(page, 1))!;
-    expect(card.type).toBe('board');
+    // Find the card by its type rather than its position in storage. It is the newest item, so it sits on top of the note.
+    const card = (await readStoredDoc(page)).items.find((item) => item.type === 'board')!;
+    expect(card.boardId).toBe('root');
     await clickStoredItem(page, card);
     await page.getByLabel('Name').fill('Trip');
     await page.getByRole('button', { name: 'Rename' }).click();
