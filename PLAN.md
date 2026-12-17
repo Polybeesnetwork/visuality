@@ -70,5 +70,32 @@ Each milestone should be runnable and tested before proceeding, with a commit af
 - **M4 prototype:** full-board PNG, SVG and JSON exports are implemented. SVG labels are escaped; PNG dimensions are bounded. A sandbox Chromium check visually confirmed PNG output and SVG structure; a browser JSON export/import round trip now passes in the Playwright suite. The Ellipse tool now creates ellipse shapes that the editor and exports draw.
 - **Hardening follow-up:** private multiline drafts now split into local notes correctly; synced timer/vote state and imported polyline coordinates are bounded before rendering; collaborative local mutations preserve objects that arrived from another peer between renders. A Playwright smoke suite now covers controls, facilitation, private reveal, SVG download, late-join timer/vote hydration and two-context offline/reconnect convergence, and all eight tests now pass in a real Chromium browser (sandbox build supplied via `VISUALITY_CHROMIUM_PATH`). The target-device performance measurement remains outstanding; a headless, software-rendered sandbox Chromium run (no GPU, not target hardware) measured 48 FPS with 23–24% of frames over 20 ms across two 1,000-note runs, which is below the 50 FPS target and is not a certification. A CPU profile of that run attributed most frame time to Konva per-node work (canvas save/restore, text measurement, attribute updates) across all 1,000 nodes. With normal viewport culling and 1,000 notes loaded, mouse-drag panning measured about 60 FPS with no frames over 20 ms in the same sandbox. The benchmark disables culling by design, so it measures the worst case where all 1,000 notes are drawn every frame. Deciding which case the 50 FPS target applies to is still open. The render list now avoids mutating board state during the 1,000-object benchmark, remote deletion clears stale selection, and malformed remote object values are filtered individually so they cannot hide valid room content.
 
+## Proposal: room access control (awaiting approval, no code yet)
+
+**Problem.** Today a room id is the only secret, and the relay does not check it. The id is a random 128-bit value, but anyone who gets the link can edit, and nothing can revoke it. The README says so, and the proposal below changes that.
+
+**Constraints.** `AGENTS.md` forbids accounts, so access must be by capability (a secret link), not by identity. No new dependency is needed: SHA-256 comes from the browser's Web Crypto API.
+
+**Design.**
+1. **Two secrets per room, kept in the URL fragment.** Editor link: `?room=<id>#e=<secret>`. Viewer link: `#v=<secret>`. Each secret is 256 random bits. The fragment is never sent in the page request, so it stays out of ordinary server logs. The client reads it into memory and removes it from the address bar after reading.
+2. **The relay stores only SHA-256 hashes of the secrets.** The first connection to a new room id registers the editor and viewer hashes (trust on first use). This is safe only because the room id is unguessable. A later connection must present a secret whose hash matches, or it is refused at the WebSocket upgrade.
+3. **Secrets are sent off the URL.** The client sends the secret as the first WebSocket message or in a subprotocol header, not in the query string, so it does not appear in proxy or relay access logs.
+4. **Viewers cannot write, enforced by the relay.** Client-side read-only mode is not security, so the relay drops Yjs update messages from viewer connections. Sync messages must be decoded for this, so this is the riskiest part and is the first thing to spike.
+5. **Revocation by rotation.** The editor can rotate the editor secret. The relay replaces the stored hash and disconnects connections that used the old one. Existing viewer links keep working unless the viewer secret is also rotated.
+6. **Legacy links.** Links without a fragment (created before this change) open as today, with a visible notice that anyone with the link can edit. They are not silently upgraded.
+
+**What this does not do.** It is not identity or per-person permissions. It does not encrypt content from the relay; end-to-end encryption with the fragment as key is a separate, larger option. It does not undo copies: a viewer's IndexedDB keeps what they already received, and revocation stops only new sync. The UI must say this.
+
+**Risks.**
+- The relay is in-memory. A restart forgets the hashes, so a room is unclaimed again and the first connection re-registers it. This risk lasts until durable relay storage (the next gap) exists.
+- Server-side update filtering depends on decoding Yjs sync messages correctly. A mistake could block editors or let viewers write.
+- Rotation needs the relay to close existing connections on demand, which the in-memory relay does not do yet.
+
+**Spike first (before any product code).** Build a small relay wrapper that refuses an upgrade without a valid editor or viewer secret, and drops update messages from a viewer connection. Measure: a viewer's edit does not reach a second editor; an editor's edit does; a wrong secret is refused; the secret does not appear in the URL the relay logs. Report the result before building the UI.
+
+**Tests (after approval).** Vitest for hashing, secret parsing and the update filter. Playwright with three contexts: an editor, a viewer, and a stranger with a wrong secret. Check that the viewer's edits do not sync, that rotation disconnects the old editor, and that the legacy notice shows.
+
+**Decision needed.** Approve this design, or change the points you disagree with. I will not write product code until you approve it.
+
 ## Approval gate
 The plan was approved. Continue milestones in order; validate and report outstanding measured/browser acceptance criteria honestly. Do not claim performance or browser behavior as verified until actually tested.
